@@ -6,7 +6,7 @@ cd "$(dirname "$0")"
 mkdir -p logs results
 st() { echo "[$(date '+%F %T')] $*" >> status.txt; }
 spid() { ps -eo pid,comm,args | awk '$2~/python/ && /launch_server/{print $1}'; }
-alive() { curl -s -m 5 http://127.0.0.1:30000/health >/dev/null; }
+alive() { curl -sf -m 5 http://127.0.0.1:30000/health >/dev/null; }
 
 if ! alive; then
   [ -n "$(spid)" ] && { st "!! another sglang server running but not healthy, abort"; exit 1; }

@@ -30,7 +30,7 @@ flush() { curl -s -m 60 -X POST $URL/flush_cache >/dev/null; sleep 2; }
 BAK=${BAK:-backup/conc_sweep_$(date +%Y%m%d_%H%M%S)}
 mkdir -p "$BAK"
 backup() { cp -a results logs "$BAK"/ 2>/dev/null; }
-alive() { curl -s -m 10 $URL/health >/dev/null; }
+alive() { curl -sf -m 10 $URL/health >/dev/null; }
 
 alive || { echo "!! server $URL not healthy, start it first"; exit 1; }
 for ISL in $ISLS; do

@@ -6,7 +6,7 @@ cd "$(dirname "$0")"
 mkdir -p logs results
 st() { echo "[$(date '+%F %T')] $*" >> status.txt; }
 spid() { ps -eo pid,comm,args | awk '$2~/python/ && /launch_server/{print $1}'; }
-alive() { curl -s -m 5 http://127.0.0.1:30000/health >/dev/null; }
+alive() { curl -sf -m 5 http://127.0.0.1:30000/health >/dev/null; }
 mode() { curl -s -m 10 http://127.0.0.1:30000/server_info | python3 -c "import json,sys;print(json.load(sys.stdin).get('disaggregation_transfer_backend'))" 2>/dev/null; }
 
 st "round2: waiting for ROUND1_DONE"

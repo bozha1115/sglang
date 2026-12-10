@@ -39,7 +39,7 @@ backup() {
   cp -a results logs "$BAK"/ 2>/dev/null
   [ -f "$RES" ] && cp -a "$RES" "$BAK/$(basename "$RES" .jsonl).$(date +%H%M%S).jsonl"
 }
-alive() { curl -s -m 10 $URL/health >/dev/null; }
+alive() { curl -sf -m 10 $URL/health >/dev/null; }
 
 alive || { echo "!! server $URL not healthy, start it first"; exit 1; }
 for ISL in $ISLS; do

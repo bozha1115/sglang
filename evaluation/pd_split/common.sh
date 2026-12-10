@@ -23,7 +23,7 @@ bench() {  # $1=dataset $2=out_len $3=num_prompts $4=concurrency $5=output_file 
     --output-file $5 ${6:+--tag "$6"} "${extra[@]}" $BENCH_EXTRA
 }
 flush() { curl -s -m 60 -X POST $URL/flush_cache >/dev/null; sleep 2; }
-alive() { curl -s -m 10 $URL/health >/dev/null; }
+alive() { curl -sf -m 10 $URL/health >/dev/null; }
 klabel() { echo $(($1 / 1024))k; }          # 65536 -> 64k, 20480 -> 20k
 done_tag() { [ -f "$1" ] && grep -q "\"tag\": \"$2\"" "$1"; }
 

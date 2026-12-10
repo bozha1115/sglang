@@ -23,21 +23,39 @@ All commands below run from `sglang/evaluation` unless noted otherwise.
 ### 1. Start docker container
 
 ```bash
-git clone https://github.com/bozha1115/sglang -b dsv41-flash-gfx942
 docker run -it --name dsv4-flash-mi325x --ipc=host --network=host --privileged --security-opt seccomp=unconfined \
   --cap-add=CAP_SYS_ADMIN --cap-add=SYS_PTRACE --device=/dev/kfd --device=/dev/dri --device=/dev/mem \
-  -v $PWD/sglang:/workspace/sglang -v /data/models:/models ubuntu:22.04
+  -v $HOME:/root/workspace -v /data/models:/models ubuntu:22.04
 ```
 
 Replace `/data/models` with the host directory that contains `DeepSeek-V4.1-Flash`. The scripts default to `/models/DeepSeek-V4.1-Flash`; set `MODEL=...` for another path.
 
 ### 2. Setup evaluation environment
 
+In the container, clone this branch and install the environment:
+
 ```bash
-cd /workspace/sglang/evaluation
+apt-get update && apt-get install -y git ca-certificates
+cd /root/workspace
+git clone https://github.com/bozha1115/sglang -b dsv41-flash-gfx942
+cd sglang/evaluation
 bash setup/setup_env.sh 2>&1 | tee setup_env.log
 source /opt/dsv4/env.sh
 bash setup/verify_env.sh          # last line must be: ALL CHECKS PASSED
+```
+
+**Save the image (required).** As soon as `verify_env.sh` passes for the first time, run on the host (not in the container):
+
+```bash
+docker commit dsv4-flash-mi325x dsv4-flash-mi325x:env
+```
+
+Everything `setup_env.sh` installs lives only inside this container; if the container is removed, the setup has to be run again. Start later containers from the saved image; the environment from `/opt/dsv4/env.sh` is loaded automatically:
+
+```bash
+docker run -it --name dsv4-flash-mi325x-2 --ipc=host --network=host --privileged --security-opt seccomp=unconfined \
+  --cap-add=CAP_SYS_ADMIN --cap-add=SYS_PTRACE --device=/dev/kfd --device=/dev/dri --device=/dev/mem \
+  -v $HOME:/root/workspace -v /data/models:/models dsv4-flash-mi325x:env
 ```
 
 `setup_env.sh` installs:
@@ -63,18 +81,21 @@ Disable NUMA balancing on the host before benchmarking:
 sudo sh -c 'echo 0 > /proc/sys/kernel/numa_balancing'
 ```
 
-The first server launch JIT-compiles the AITER kernels. After one successful launch, save the container on the host and reuse the image:
-
-```bash
-docker commit dsv4-flash-mi325x dsv4-flash-mi325x:sglang_3a2925fe_aiter_2f8175a1
-```
-
 ### 3. Launch SGLang server
 
 ```bash
 mkdir -p logs results data
 ./launch_server_flash.sh > logs/server_flash.log 2>&1 &
-until curl -s -m 5 http://127.0.0.1:30000/health >/dev/null; do sleep 10; done
+until curl -sf -m 5 http://127.0.0.1:30000/health >/dev/null; do sleep 10; done   # wait until this returns
+grep "The server is fired up and ready to roll" logs/server_flash.log
+```
+
+**The server is up only after the `until` command has finished.** Do not start the next steps while it is still running. The loop polls `/health` every 10 s and finishes when `/health` answers HTTP 200, which happens at the same time as the log line **`The server is fired up and ready to roll!`**. Before that, the log already shows `Uvicorn running on http://127.0.0.1:30000`, but warmup is still running and `/health` returns 503 — the server is not up yet. Follow progress with `tail -f logs/server_flash.log`. If the loop never ends, check whether the server process is still alive (`pgrep -f sglang.launch_server`) and look for errors at the end of the log.
+
+The first launch JIT-compiles the AITER kernels into `/opt/aiter/aiter/jit/`, so it takes much longer than later launches. After the first successful launch, save the container again on the host so that later containers skip this compilation:
+
+```bash
+docker commit dsv4-flash-mi325x dsv4-flash-mi325x:sglang_3a2925fe_aiter_2f8175a1
 ```
 
 Defaults: TP8 / EP1, MXFP4 experts on FlyDSL exact a16w4, `--mem-fraction-static 0.80`, chunked prefill 16384, max running requests 136, overlap scheduler on, CUDA graph for decode only, radix cache on. Every setting can be overridden by an environment variable (see the header of `launch_server_flash.sh`). `SGLANG_LAUNCHER_DRY_RUN=1 ./launch_server_flash.sh` prints the resolved command and environment without using a GPU.
@@ -109,12 +130,22 @@ TOKENIZER_MODEL=$MODEL python3 -I correctness_check.py flash_check
 python3 -I needle_check.py flash_needle $MODEL .corpus_ids.json
 ```
 
-Results: `results/correctness_flash_check.json` and `results/needle_flash_needle.json`. Pass criteria: **severe = 0** and needle **9 / 9**.
+Results: `results/correctness_flash_check.json` and `results/needle_flash_needle.json`. The greedy re-check prints one summary line and one `SEVERE` line per severe token.
+
+Pass criteria:
+
+- Greedy re-check: **severe ≤ 2** per run, and every `SEVERE` line shows a fluent token in context (for example a different punctuation mark or a synonym).
+- Mismatch: about **17–21 per 1k tokens**.
+- Needle: **9 / 9**.
+
+If a run has more than 2 severe tokens, or a `SEVERE` line shows a token that does not fit the context, run the re-check two more times with new tags (`flash_check2`, `flash_check3`). The setup fails if the problem repeats.
 
 | Check | Reference result |
 | --- | --- |
-| Greedy re-check (48 prompts, max 512 tokens each, concurrency 8) | 17.15 mismatches / 1k tokens, **severe 0** |
+| Greedy re-check (48 prompts, max 512 tokens each, concurrency 8), 10 runs | mismatch 17.7–20.8 per 1k tokens; severe 0–2 per run (4 in 10 runs) |
 | Needle (32K / 64K / 128K × depth 10 / 50 / 90%) | **9 / 9** |
+
+A configuration with a real numerical error (MoE without the swiglu clamp) gives about 20 severe tokens and 33 mismatches per 1k tokens in a single run, and its severe tokens are unrelated to the context.
 
 ### 6. Run performance benchmark
 
@@ -171,7 +202,7 @@ cd pd_split && mkdir -p logs results
 ```bash
 pkill -f sglang.launch_server; sleep 30
 ./launch_decode_fake.sh > logs/server_decode_fake.log 2>&1 &
-until curl -s -m 5 http://127.0.0.1:30000/health >/dev/null; do sleep 10; done
+until curl -sf -m 5 http://127.0.0.1:30000/health >/dev/null; do sleep 10; done   # wait until this returns
 METHOD=fake ./run_pure_decode.sh       # scenario 1   -> results/pure_decode_fake_summary.md
 METHOD=fake ./run_scenarios.sh D       # scenarios 2, 3 -> results/scen1_decode_fake_summary.md, results/scen2_decode_fake_summary.md
 ```
@@ -192,8 +223,8 @@ Stop any running server, then from `pd_split/`:
 
 ```bash
 DSPARK=1 ../launch_server_flash.sh > logs/server_dspark.log 2>&1 &
-until curl -s -m 5 http://127.0.0.1:30000/health >/dev/null; do sleep 10; done
-TOKENIZER_MODEL=$MODEL python3 -I ../correctness_check.py flash_dspark   # severe must be 0
+until curl -sf -m 5 http://127.0.0.1:30000/health >/dev/null; do sleep 10; done   # wait until this returns
+TOKENIZER_MODEL=$MODEL python3 -I ../correctness_check.py flash_dspark   # same pass criteria as section 5
 METHOD=warm SUFFIX=_dspark ./run_scenarios.sh D
 SUFFIX=_dspark ./run_scenarios.sh P
 METHOD=warm ./run_pure_decode.sh results/pure_decode_warm_dspark.jsonl
