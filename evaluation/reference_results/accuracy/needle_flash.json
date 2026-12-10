@@ -1,0 +1,81 @@
+{
+ "summary": {
+  "tag": "flash_ep1",
+  "cases": 9,
+  "pass": 9
+ },
+ "cases": [
+  {
+   "len": 32768,
+   "depth": 0.1,
+   "code": "915965",
+   "output": "915965",
+   "ok": true,
+   "sec": 1.9
+  },
+  {
+   "len": 32768,
+   "depth": 0.5,
+   "code": "222526",
+   "output": "222526",
+   "ok": true,
+   "sec": 1.2
+  },
+  {
+   "len": 32768,
+   "depth": 0.9,
+   "code": "195046",
+   "output": "195046",
+   "ok": true,
+   "sec": 1.2
+  },
+  {
+   "len": 65536,
+   "depth": 0.1,
+   "code": "136622",
+   "output": "136622",
+   "ok": true,
+   "sec": 2.3
+  },
+  {
+   "len": 65536,
+   "depth": 0.5,
+   "code": "826754",
+   "output": "826754",
+   "ok": true,
+   "sec": 2.3
+  },
+  {
+   "len": 65536,
+   "depth": 0.9,
+   "code": "203202",
+   "output": "203202",
+   "ok": true,
+   "sec": 2.3
+  },
+  {
+   "len": 131072,
+   "depth": 0.1,
+   "code": "471862",
+   "output": "471862",
+   "ok": true,
+   "sec": 4.8
+  },
+  {
+   "len": 131072,
+   "depth": 0.5,
+   "code": "118274",
+   "output": "118274",
+   "ok": true,
+   "sec": 4.7
+  },
+  {
+   "len": 131072,
+   "depth": 0.9,
+   "code": "927088",
+   "output": "927088",
+   "ok": true,
+   "sec": 4.8
+  }
+ ]
+}
