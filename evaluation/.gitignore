@@ -1,4 +1,4 @@
-# run-time output of the scripts (published results live in reference_results/)
+# run-time output of the scripts
 /logs/
 /results/
 /backup/
@@ -10,9 +10,6 @@
 /pd_split/status.txt
 *.log
 *.jsonl
-!/reference_results/**/*.jsonl
-# the repository root ignores *.jsonl / *.csv; keep the published results
-!/reference_results/**/*.csv
 # tokenized corpus cache written by gen_dataset.py
 .corpus_ids*.json
 # python

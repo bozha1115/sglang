@@ -235,4 +235,4 @@ Pure decode uses `METHOD=warm` with DSpark: each case first runs the same prompt
 
 ### 9. Evaluation result reference
 
-Please refer to [dsv4.1-flash-mi325x-performance-1209.md](dsv4.1-flash-mi325x-performance-1209.md). The raw results and summaries behind every table are in [reference_results/](reference_results/).
+Please refer to [dsv4.1-flash-mi325x-performance-1209.md](dsv4.1-flash-mi325x-performance-1209.md).
