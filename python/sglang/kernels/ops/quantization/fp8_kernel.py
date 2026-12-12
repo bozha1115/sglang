@@ -496,6 +496,7 @@ def _run_per_token_group_quant_8bit_kernel(
         _yc_block = triton.next_power_of_2(group_size)
         if (
             envs.SGLANG_OPT_HIP_MULTI_GROUP_QUANT.get()
+            and envs.SGLANG_OPT_HIP_BLOCK32_FP8_GEMM.get()
             and _yc_block == group_size
             and group_size <= 128
             and x.shape[1] % group_size == 0

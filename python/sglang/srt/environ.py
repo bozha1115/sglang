@@ -1239,6 +1239,9 @@ class Envs:
     # ROCm UE8M0 group quant: pack many small groups per Triton program
     # (bit-identical output). Set 0 to fall back to one group per program.
     SGLANG_OPT_HIP_MULTI_GROUP_QUANT = EnvBool(True)
+    # ROCm block 32x32 FP8 GEMM master switch: 0 ignores the tuned JSON configs
+    # (hence no split-K) and the multi-group quant; the BF16 cache stays separate.
+    SGLANG_OPT_HIP_BLOCK32_FP8_GEMM = EnvBool(True)
     SGLANG_MOE_NVFP4_DISPATCH = EnvBool(False)
     SGLANG_NVFP4_CKPT_FP8_GEMM_IN_ATTN = EnvBool(False)
     SGLANG_NVFP4_CKPT_FP8_NEXTN_MOE = EnvBool(False)

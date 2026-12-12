@@ -8,6 +8,7 @@ import torch
 import triton
 import triton.language as tl
 
+from sglang.srt.environ import envs
 from sglang.srt.layers import deep_gemm_wrapper
 from sglang.srt.runtime_context import get_platform
 from sglang.srt.utils import (
@@ -565,6 +566,19 @@ def get_w8a8_block_fp8_configs(
     # Skip config lookup during torch.compile to avoid non-Tensor ops (e.g., device name).
     # Returning None forces the caller to use the default config path during compile.
     if torch._dynamo.is_compiling():
+        return None
+
+    # SGLANG_OPT_HIP_BLOCK32_FP8_GEMM=0: ignore the gfx942 block 32x32 tuned
+    # configs (DeepSeek-V4.1-Flash), which also keeps split-K off.
+    if (
+        _is_hip
+        and (block_n, block_k) == (32, 32)
+        and not envs.SGLANG_OPT_HIP_BLOCK32_FP8_GEMM.get()
+    ):
+        log_info_on_rank0(
+            logger,
+            f"SGLANG_OPT_HIP_BLOCK32_FP8_GEMM=0: default W8A8 Block FP8 config for N={N},K={K}.",
+        )
         return None
 
     # First look up if an optimized configuration is available in the configs
