@@ -485,9 +485,13 @@ class SamplingBatchInfo:
             return
 
         padded = [list(tokens) + [-1] * (max_bans - len(tokens)) for tokens in bans]
+        # A pageable copy would block until the in-flight forward finishes,
+        # which defeats the overlap scheduler on every step a ban is armed.
         self.lazy_ng20_token_ids = torch.tensor(
-            padded, dtype=torch.int64, device=self.device
-        )
+            padded,
+            dtype=torch.int64,
+            pin_memory=is_pin_memory_available(self.device),
+        ).to(self.device, non_blocking=True)
 
     def apply_lazy_ng20_mask(self, logits: torch.Tensor) -> None:
         """Apply sparse bans without dynamic indexing or a host synchronization."""
