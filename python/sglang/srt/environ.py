@@ -1242,6 +1242,11 @@ class Envs:
     # ROCm block 32x32 FP8 GEMM master switch: 0 ignores the tuned JSON configs
     # (hence no split-K) and the multi-group quant; the BF16 cache stays separate.
     SGLANG_OPT_HIP_BLOCK32_FP8_GEMM = EnvBool(True)
+    # gfx942 DeepSeek-V4 decode with attention TP1: run wo_a from a lossless FP8 re-quant of its
+    # weight and hand wo_b the group-32 FP8 input directly. Without speculative decoding and with
+    # at most 64 running requests per attention-DP rank, the BF16 wo_a is freed (prefill
+    # dequantizes it per call); online weight updates of wo_a are not supported while it is on.
+    SGLANG_OPT_HIP_WO_A_W8A16 = EnvBool(False)
     SGLANG_MOE_NVFP4_DISPATCH = EnvBool(False)
     SGLANG_NVFP4_CKPT_FP8_GEMM_IN_ATTN = EnvBool(False)
     SGLANG_NVFP4_CKPT_FP8_NEXTN_MOE = EnvBool(False)

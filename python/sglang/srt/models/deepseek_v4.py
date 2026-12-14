@@ -105,6 +105,7 @@ from sglang.srt.layers.moe.utils import (
 from sglang.srt.layers.quantization.fp8 import Fp8Config, Fp8LinearMethod
 from sglang.srt.layers.quantization.fp8_utils import (
     Mxfp8DenseGemmBackend,
+    triton_w8a8_block_fp8_linear,
     view_aiter_fused_rms_transposed_fp8_scale,
 )
 from sglang.srt.layers.quantization.mxfp8_input import Mxfp8SwizzledInput
@@ -264,6 +265,8 @@ from sglang.srt.runtime_context import (
     get_forward,
     get_parallel,
     get_platform,
+    get_schedule,
+    get_spec,
 )
 from sglang.srt.utils import (
     LazyValue,
@@ -537,6 +540,17 @@ def _gfx942_fp8_wo_a(attn, o: torch.Tensor, wo_a_weight: torch.Tensor) -> torch.
             out_dtype=o.dtype, out=out[:, g, :],
         )
     return out
+def _max_decode_rows_per_attn_dp_rank() -> Optional[int]:
+    """Upper bound on decode rows per attention-DP rank, or None when speculative verify can
+    multiply it (or the request cap is unset)."""
+    if get_spec().speculative_algorithm:
+        return None
+    max_running = get_schedule().max_running_requests
+    if not max_running:
+        return None
+    return -(-max_running // get_parallel().attn_dp_size)
+
+
 # the split-K small-batch wo_a measured slower than hipBLASLt at T 2-8 on gfx942: verify opts in on its own
 _GFX942_WO_A_TRITON_VERIFY = _is_gfx942_supported and get_bool_env_var(
     "SGLANG_GFX942_WO_A_TRITON_VERIFY", "false"
@@ -1700,6 +1714,10 @@ class MQALayer(MqaAttentionBase):
             prefix=add_prefix("attn_mqa", prefix),
         )
 
+        # (FP8 wo_a, its 32x32 scales) once setup_gfx942_wo_a_w8a16 enables the decode path
+        self.gfx942_wo_a_w8a16: Optional[Tuple[torch.Tensor, torch.Tensor]] = None
+        self.gfx942_wo_a_w8a16_max_rows = 0
+        self.gfx942_wo_a_bf16_freed = False
         self.use_mega_attention = (
             self.is_dsv41
             and _is_cuda
@@ -1747,6 +1765,70 @@ class MQALayer(MqaAttentionBase):
             self.indexer.compressor.fp4_cos = self.cos_cache[:, 0, 0, :]
             self.indexer.compressor.fp4_sin = self.sin_cache[:, 0, 0, :]
         return result
+
+    def setup_gfx942_wo_a_w8a16(self) -> None:
+        if not (
+            _is_gfx942_supported
+            and envs.SGLANG_OPT_HIP_WO_A_W8A16.get()
+            # its split-K config depends on the row count
+            and _hip.wo_a_split_k_allowed()
+            and self.n_local_groups == self.n_groups
+            and not self.wo_a_fp8
+            and self._wo_b_takes_ue8m0_group32_input()
+        ):
+            return
+        weight = self.wo_a.weight
+        if weight.dtype != torch.bfloat16 or weight.dim() != 2 or weight.shape[1] % 32:
+            return
+        from sglang.kernels.ops.gemm import gfx942_wo_a_w8a16
+
+        self.gfx942_wo_a_w8a16 = gfx942_wo_a_w8a16.requant_wo_a_block32(weight.data)
+        max_rows = _max_decode_rows_per_attn_dp_rank()
+        if max_rows is not None and max_rows <= gfx942_wo_a_w8a16.MAX_TOKENS:
+            # the FP8 copy is exact, so prefill rebuilds the BF16 weight per call (_wo_a_bf16_weight)
+            weight.data = weight.data.new_empty(0)
+            self.gfx942_wo_a_bf16_freed = True
+            self.gfx942_wo_a_w8a16_max_rows = gfx942_wo_a_w8a16.MAX_TOKENS
+        else:
+            self.gfx942_wo_a_w8a16_max_rows = gfx942_wo_a_w8a16.MAX_TOKENS_WITH_BF16
+
+    def _runs_gfx942_wo_a_w8a16(
+        self, o: torch.Tensor, forward_batch: ForwardBatch, fuse_mxfp8_quant: bool
+    ) -> bool:
+        mode = forward_batch.forward_mode
+        return (
+            self.gfx942_wo_a_w8a16 is not None
+            and (mode.is_decode() or mode.is_target_verify())
+            and 0 < o.shape[0] <= self.gfx942_wo_a_w8a16_max_rows
+            and o.dtype == torch.bfloat16
+            and o.stride(-1) == 1
+            and not fuse_mxfp8_quant
+        )
+
+    def _wo_a_bf16_weight(self) -> torch.Tensor:
+        """The BF16 wo_a, rebuilt from the FP8 copy for one call (a temporary [G * R, D] buffer)."""
+        from sglang.kernels.ops.gemm import gfx942_wo_a_w8a16
+
+        return gfx942_wo_a_w8a16.dequant_wo_a_block32(*self.gfx942_wo_a_w8a16)
+
+    def _wo_b_takes_ue8m0_group32_input(self) -> bool:
+        """Whether wo_b runs the block-32 Triton FP8 GEMM that quantizes its input with UE8M0
+        group-32 scales, so a pre-quantized (fp8, scale) input gives the same result."""
+        method = self.wo_b.quant_method
+        if not (
+            isinstance(method, Fp8LinearMethod)
+            and method.block_quant
+            and list(method.weight_block_size) == [32, 32]
+            and not method.use_mxfp8
+            and not method.block_fp8_as_mxfp8
+        ):
+            return False
+        linear = method.w8a8_block_fp8_linear
+        return (
+            isinstance(linear, functools.partial)
+            and linear.func is triton_w8a8_block_fp8_linear
+            and linear.keywords.get("act_scale_ue8m0", False)
+        )
 
     def setup_mega_attention(self) -> None:
         if not self.use_mega_attention:
@@ -3273,6 +3355,9 @@ class MQALayer(MqaAttentionBase):
                 )
             else:
                 wo_a_weight = getattr(self.wo_a, "weight", None)
+                runs_w8a16 = self._runs_gfx942_wo_a_w8a16(o, forward_batch, fuse_mxfp8_quant)
+                if self.gfx942_wo_a_bf16_freed and not runs_w8a16:
+                    wo_a_weight = self._wo_a_bf16_weight()
                 if wo_a_weight is not None:
                     if (
                         _NPU_BF16_WO_A_GEMM
@@ -3293,6 +3378,13 @@ class MQALayer(MqaAttentionBase):
                         and not fuse_mxfp8_quant
                     ):
                         o = _gfx942_fp8_wo_a(self, o, wo_a_weight)
+                    elif runs_w8a16:
+                        from sglang.kernels.ops.gemm import gfx942_wo_a_w8a16
+
+                        # (fp8 [T, G * R], scale [T, G * R / 32]): wo_b skips its own quant
+                        o = gfx942_wo_a_w8a16.wo_a_w8a16_group_quant(
+                            o, *self.gfx942_wo_a_w8a16
+                        )
                     else:
                         wo_a = wo_a_weight.view(
                             self.n_local_groups, self.o_lora_rank, -1
@@ -5513,6 +5605,7 @@ class DeepseekV4ForCausalLM(nn.Module):
         for module in self.modules():
             if isinstance(module, MQALayer):
                 module.setup_mega_attention()
+                module.setup_gfx942_wo_a_w8a16()
 
         if is_nextn:
             return
