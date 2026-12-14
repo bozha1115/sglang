@@ -5,6 +5,8 @@ SERVED=${SERVED:-$MODEL}
 DATA=${DATA:-../data}
 GEN=${GEN:-../gen_dataset.py}
 URL=http://127.0.0.1:${PORT:-30000}
+# 多实例（2 个 4 卡实例，router 在 $PORT）：WORKER_PORTS="30001 30002"，flush / 前缀预热 / warm 预填发到每个实例
+WORKERS=$URL; [ -n "$WORKER_PORTS" ] && WORKERS=$(for p in $WORKER_PORTS; do printf 'http://127.0.0.1:%s ' $p; done)
 mkdir -p results logs
 
 # BENCH_EXTRA：额外参数，纯D fake 方法用 --fake-prefill（请求带 bootstrap_host=2.2.2.2，decode 节点走 fake 传输）
@@ -15,15 +17,16 @@ bench() {  # $1=dataset $2=out_len $3=num_prompts $4=concurrency $5=output_file 
     extra=(--extra-request-body "{\"sampling_params\": {\"temperature\": 0, \"max_new_tokens\": $osl, \"ignore_eos\": true}}")
     osl=4
   fi
-  python3 -m sglang.bench_serving --backend sglang --base-url $URL \
+  python3 -m sglang.bench_serving --backend sglang --base-url ${BURL:-$URL} \
     --model $MODEL --served-model-name $SERVED \
     --dataset-name custom --dataset-path $1 --sharegpt-output-len $osl \
     --num-prompts $3 --max-concurrency $4 --request-rate inf \
     --warmup-requests 0 --cache-report --disable-tqdm \
     --output-file $5 ${6:+--tag "$6"} "${extra[@]}" $BENCH_EXTRA
 }
-flush() { curl -s -m 60 -X POST $URL/flush_cache >/dev/null; sleep 2; }
-alive() { curl -sf -m 10 $URL/health >/dev/null; }
+flush() { for u in $WORKERS; do curl -s -m 60 -X POST $u/flush_cache >/dev/null; done; sleep 2; }
+each_worker() { for u in $WORKERS; do BURL=$u "$@" & done; wait; }  # 各实例并行，例如 each_worker bench <warmup 数据> 1 1 1 /dev/null
+alive() { curl -sf -m 10 $URL${HEALTH_PATH:-/health} >/dev/null; }  # HEALTH_PATH：router 没有 /health 时改用 /v1/models
 klabel() { echo $(($1 / 1024))k; }          # 65536 -> 64k, 20480 -> 20k
 done_tag() { [ -f "$1" ] && grep -q "\"tag\": \"$2\"" "$1"; }
 
@@ -40,7 +43,7 @@ dataset() {  # $1=isl $2=cache_ratio $3=N  -> 输出文件路径
 
 # 服务端信息里的一个字段，例如 server_field disaggregation_mode
 server_field() {
-  curl -s -m 10 $URL/server_info | python3 -c "import json,sys;d=json.load(sys.stdin);print(d.get('$1', d.get('internal_states',[{}])[0].get('$1')))"
+  curl -s -m 10 ${WORKERS%% *}/server_info | python3 -c "import json,sys;d=json.load(sys.stdin);print(d.get('$1', d.get('internal_states',[{}])[0].get('$1')))"
 }
 
 line_summary() {  # $1=log

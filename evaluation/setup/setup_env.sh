@@ -2,11 +2,15 @@
 # Run as root inside a container started from ubuntu:22.04 (see ../README.md §1):
 #   bash <repo>/setup/setup_env.sh 2>&1 | tee setup_env.log
 # Result: Ubuntu 22.04 / system Python 3.10 / ROCm 10.0.0 / torch 2.12.0 / triton 3.8.0 (git 4cff872c),
-#         AITER in /opt/aiter, SGLang in /opt/sglang (+ /opt/sglang-dev), launchers in /opt/scripts.
+#         AITER in /opt/aiter, SGLang in /opt/sglang (+ /opt/sglang-dev), launchers in /opt/scripts;
+#         for the prefill-validation launcher (WITH_MEGATP=1): FlyDSL 0.5.3 in /opt/flydsl053 and the MegaMoE TP
+#         AITER tree in /opt/aiter-megatp (the default environment keeps FlyDSL 0.4.0).
 # Re-runnable: finished steps are skipped. Overridable environment variables:
 #   SGLANG_COMMIT AITER_COMMIT  code versions (defaults below)
 #   APPLY_PATCHES=1             apply patches/sglang-0001 and aiter-0001 (0 = pristine commits)
 #   WITH_SGLANG_DEV=1           create /opt/sglang-dev for the Pro launcher
+#   WITH_MEGATP=1               FlyDSL 0.5.3 + MegaMoE TP AITER tree for server_dsv41flash_tp4_cp_megamoe.sh
+#   MEGATP_AITER_REPO MEGATP_AITER_COMMIT FLYDSL053_VERSION   versions of the above (defaults below)
 #   MAX_JOBS=64                 compile parallelism
 set -euo pipefail
 
@@ -22,6 +26,12 @@ SGLANG_REPO="${SGLANG_REPO:-https://github.com/AFDEAPAC/sglang.git}"
 SGLANG_COMMIT="${SGLANG_COMMIT:-3a2925feebe6314c15f49e52c7e4a6fe2de0c1eb}"
 AITER_REPO="${AITER_REPO:-https://github.com/AFDEAPAC/aiter.git}"
 AITER_COMMIT="${AITER_COMMIT:-2f8175a13ef88efb1d29ac46864d2cc0c944cbe0}"
+# MegaMoE TP kernels (luocheng25/aiter luocheng/mega-tp-v41-tp4, M25): imported side by side with /opt/aiter via
+# SGLANG_MEGA_TP_AITER_SRC, never built or installed; needs FlyDSL 0.5.3, installed apart from the default 0.4.0.
+MEGATP_AITER_REPO="${MEGATP_AITER_REPO:-https://github.com/luocheng25/aiter.git}"
+MEGATP_AITER_COMMIT="${MEGATP_AITER_COMMIT:-30f5a30c5b9897bd5057a8182fe1a0539fc16620}"
+FLYDSL053_VERSION="${FLYDSL053_VERSION:-0.5.3}"
+WITH_MEGATP="${WITH_MEGATP:-1}"
 FHT_REPO="${FHT_REPO:-https://github.com/jeffdaily/fast-hadamard-transform.git}"
 FHT_COMMIT="${FHT_COMMIT:-46efb7d776d38638fc39f3c803eaee3dd7016bd1}"
 APPLY_PATCHES="${APPLY_PATCHES:-1}"
@@ -32,7 +42,7 @@ export PIP_BREAK_SYSTEM_PACKAGES=1 PIP_ROOT_USER_ACTION=ignore
 
 step() { echo; echo "========== $* =========="; }
 
-step "1/8 apt packages + Python 3.10"
+step "1/9 apt packages + Python 3.10"
 apt-get update
 apt-get install -y --no-install-recommends \
   build-essential ca-certificates curl git git-lfs jq libdrm-dev libelf-dev \
@@ -45,7 +55,7 @@ PIP=("$PY" -m pip install --no-cache-dir)
 hash -r
 echo "python: $PY ($("$PY" -V)), cmake: $(cmake --version | head -1)"
 
-step "2/8 ROCm ${ROCM_SDK_VERSION} SDK + torch ${TORCH_VERSION} + triton (AMD wheel index)"
+step "2/9 ROCm ${ROCM_SDK_VERSION} SDK + torch ${TORCH_VERSION} + triton (AMD wheel index)"
 "${PIP[@]}" --index-url "$ROCM_INDEX_URL" \
   "rocm-sdk-core==${ROCM_SDK_VERSION}" "rocm-sdk-libraries==${ROCM_SDK_VERSION}" \
   "rocm-sdk-devel==${ROCM_SDK_VERSION}" "rocm-sdk-device-${GPU_ARCH}==${ROCM_SDK_VERSION}" \
@@ -94,7 +104,7 @@ apply_once() {  # dir patch
   else git -C "$1" apply "$2" && echo "applied: $(basename "$2")"; fi
 }
 
-step "3/8 AITER @ ${AITER_COMMIT:0:9} -> /opt/aiter"
+step "3/9 AITER @ ${AITER_COMMIT:0:9} -> /opt/aiter"
 clone_at "$AITER_REPO" /opt/aiter "$AITER_COMMIT"
 git -C /opt/aiter submodule update --init --recursive
 if [[ "$APPLY_PATCHES" == 1 ]]; then apply_once /opt/aiter "$HERE"/patches/aiter-0001-*.patch; fi
@@ -103,18 +113,18 @@ cd /opt/aiter
 GPU_ARCHS=$GPU_ARCH "${PIP[@]}" --no-build-isolation "${CONS[@]}" --config-settings editable_mode=compat -e .
 cd /
 
-step "4/8 SGLang @ ${SGLANG_COMMIT:0:9} -> /opt/sglang"
+step "4/9 SGLang @ ${SGLANG_COMMIT:0:9} -> /opt/sglang"
 clone_at "$SGLANG_REPO" /opt/sglang "$SGLANG_COMMIT"
 if [[ "$APPLY_PATCHES" == 1 ]]; then apply_once /opt/sglang "$HERE"/patches/sglang-0001-*.patch; fi
 
-step "5/8 sgl-kernel (ROCm build from /opt/sglang)"
+step "5/9 sgl-kernel (ROCm build from /opt/sglang)"
 if "$PY" -c 'import sgl_kernel' 2>/dev/null; then echo "sgl_kernel already installed"; else
   cd /opt/sglang/python/sglang/kernels/aot
   AMDGPU_TARGET=$GPU_ARCH "$PY" setup_rocm.py install
   cd /
 fi
 
-step "6/8 SGLang python package"
+step "6/9 SGLang python package"
 cd /opt/sglang/python
 cp pyproject.toml /tmp/dsv4_sglang_pyproject.toml && cp pyproject_other.toml pyproject.toml
 # Rust extensions are optional (PIL / Python fallbacks) and were not built in the tested environment.
@@ -130,7 +140,7 @@ if [[ "$WITH_SGLANG_DEV" == 1 ]]; then
   apply_once /opt/sglang-dev "$HERE"/patches/sglang-dev-0001-*.patch
 fi
 
-step "7/8 fast-hadamard-transform + pinned packages"
+step "7/9 fast-hadamard-transform + pinned packages"
 if "$PY" -c 'import fast_hadamard_transform' 2>/dev/null; then echo "fast_hadamard_transform already installed"; else
   clone_at "$FHT_REPO" /opt/fast-hadamard-transform "$FHT_COMMIT"
   cd /opt/fast-hadamard-transform
@@ -141,10 +151,28 @@ if "$PY" -c 'import fast_hadamard_transform' 2>/dev/null; then echo "fast_hadama
 fi
 "${PIP[@]}" "${CONS[@]}" "transformers==5.12.1" "xgrammar==0.2.1" "deepseek-recipe==0.2.0" datasets pandas
 
-step "8/8 launchers -> /opt/scripts"
+step "8/9 launchers -> /opt/scripts"
 mkdir -p /opt/scripts
 cp "$HERE"/opt_scripts/*.sh /opt/scripts/
 chmod 0755 /opt/scripts/*.sh
+
+step "9/9 prefill validation: FlyDSL ${FLYDSL053_VERSION} -> /opt/flydsl053, MegaMoE TP tree @ ${MEGATP_AITER_COMMIT:0:9} -> /opt/aiter-megatp"
+if [[ "$WITH_MEGATP" == 1 ]]; then
+  # --target keeps it out of site-packages; only the prefill-validation launcher puts it first on PYTHONPATH.
+  if PYTHONPATH=/opt/flydsl053 "$PY" -c "import flydsl,sys; sys.exit(flydsl.__version__ != '${FLYDSL053_VERSION}')" 2>/dev/null; then
+    echo "flydsl ${FLYDSL053_VERSION} already in /opt/flydsl053"
+  else
+    "${PIP[@]}" --no-deps --target /opt/flydsl053 "flydsl==${FLYDSL053_VERSION}"
+  fi
+  # Only the Python sources are used (no build, no submodules); a blobless clone is enough.
+  if [[ ! -d /opt/aiter-megatp/.git ]]; then git clone --filter=blob:none --no-checkout "$MEGATP_AITER_REPO" /opt/aiter-megatp; fi
+  if [[ "$(git -C /opt/aiter-megatp rev-parse HEAD 2>/dev/null)" != "$MEGATP_AITER_COMMIT"* ]]; then
+    git -C /opt/aiter-megatp fetch origin "$MEGATP_AITER_COMMIT"
+    git -C /opt/aiter-megatp checkout -f "$MEGATP_AITER_COMMIT"
+  fi
+else
+  echo "skipped (WITH_MEGATP=0)"
+fi
 
 echo
 echo "Setup finished. Run: source /opt/dsv4/env.sh   (new shells load it automatically)"

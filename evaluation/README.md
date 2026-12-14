@@ -3,6 +3,7 @@
 | Document | Content |
 | --- | --- |
 | [dsv4.1-flash-evaluation-guide.md](dsv4.1-flash-evaluation-guide.md) | Environment setup, accuracy check, performance benchmark, pure prefill / decode, DSpark |
+| [dsv4.1-flash-evaluation-guide.md §10](dsv4.1-flash-evaluation-guide.md#10-prefill-validation-tp4--prefill-cp--megamoe-tp-branch-dsv41-flash-gfx942-prefill) | Prefill validation on branch `dsv41-flash-gfx942-prefill`: 2 × TP4 with prefill CP + MegaMoE TP (FlyDSL 0.5.3, luocheng25/aiter M25) |
 | [dsv4.1-flash-mi325x-performance-1209.md](dsv4.1-flash-mi325x-performance-1209.md) | Reference results: test conditions, accuracy, performance tables |
 
 | Path | Content |

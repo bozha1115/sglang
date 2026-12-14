@@ -26,11 +26,13 @@ bench() {  # $1=dataset $2=out_len $3=num_prompts $4=concurrency $5=output_file 
     --warmup-requests 0 --cache-report --disable-tqdm \
     --output-file $5 ${6:+--tag "$6"}
 }
-flush() { curl -s -m 60 -X POST $URL/flush_cache >/dev/null; sleep 2; }
+# 多实例（2 个 4 卡实例，router 在 $PORT）：WORKER_PORTS="30001 30002"，flush 发到每个实例
+WORKERS=$URL; [ -n "$WORKER_PORTS" ] && WORKERS=$(for p in $WORKER_PORTS; do printf 'http://127.0.0.1:%s ' $p; done)
+flush() { for u in $WORKERS; do curl -s -m 60 -X POST $u/flush_cache >/dev/null; done; sleep 2; }
 BAK=${BAK:-backup/conc_sweep_$(date +%Y%m%d_%H%M%S)}
 mkdir -p "$BAK"
 backup() { cp -a results logs "$BAK"/ 2>/dev/null; }
-alive() { curl -sf -m 10 $URL/health >/dev/null; }
+alive() { curl -sf -m 10 $URL${HEALTH_PATH:-/health} >/dev/null; }  # HEALTH_PATH：router 没有 /health 时改用 /v1/models
 
 alive || { echo "!! server $URL not healthy, start it first"; exit 1; }
 for ISL in $ISLS; do

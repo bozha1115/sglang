@@ -17,6 +17,7 @@
 | `summarize_matrix.py` | Summarize matrix results into Markdown / CSV |
 | `pd_split/` | Pure prefill / pure decode benchmarks (scenarios 1–3, DSpark) |
 | `launch_server_pro_dspark.sh` | Launch DeepSeek-V4-Pro-0813 + DSpark (not covered by this guide) |
+| `setup/opt_scripts/server_dsv41flash_tp4_cp_megamoe.sh` | Prefill validation: one TP4 instance with prefill CP + decode attention TP + MegaMoE TP (section 10) |
 
 All commands below run from `sglang/evaluation` unless noted otherwise.
 
@@ -71,9 +72,11 @@ docker run -it --name dsv4-flash-mi325x-2 --ipc=host --network=host --privileged
 | sgl-kernel | built from `/opt/sglang` | system site-packages |
 | fast-hadamard-transform | `https://github.com/jeffdaily/fast-hadamard-transform` @ `46efb7d7` | `/opt/fast-hadamard-transform` |
 | Others | flydsl 0.4.0, transformers 5.12.1, xgrammar 0.2.1, deepseek-recipe 0.2.0 | system site-packages |
-| Other launchers | `setup/opt_scripts/` (TP4, V4-Flash, V4-Pro, sweep) | `/opt/scripts` |
+| Other launchers | `setup/opt_scripts/` (TP4, V4-Flash, V4-Pro, sweep, prefill validation) | `/opt/scripts` |
+| FlyDSL 0.5.3 (section 10 only) | PyPI `flydsl==0.5.3`, `pip install --target`; only the section 10 launcher puts it on `PYTHONPATH` | `/opt/flydsl053` |
+| MegaMoE TP kernels (section 10 only) | `https://github.com/luocheng25/aiter` @ `30f5a30c5` (M25); Python sources only, not built or installed | `/opt/aiter-megatp` |
 
-Options (set before the command): `SGLANG_COMMIT`, `AITER_COMMIT`, `APPLY_PATCHES=0` (skip `sglang-0001` / `aiter-0001`), `WITH_SGLANG_DEV=0` (skip `/opt/sglang-dev`), `MAX_JOBS` (default 64). The script can be re-run; finished steps are skipped. Behind a proxy, export `http_proxy` / `https_proxy` first. If huggingface.co is not reachable, export `HF_ENDPOINT=https://hf-mirror.com`.
+Options (set before the command): `SGLANG_COMMIT`, `AITER_COMMIT`, `APPLY_PATCHES=0` (skip `sglang-0001` / `aiter-0001`), `WITH_SGLANG_DEV=0` (skip `/opt/sglang-dev`), `WITH_MEGATP=0` (skip `/opt/flydsl053` and `/opt/aiter-megatp`), `MEGATP_AITER_COMMIT`, `FLYDSL053_VERSION`, `SGLANG_REPO`, `MAX_JOBS` (default 64). The script can be re-run; finished steps are skipped. Behind a proxy, export `http_proxy` / `https_proxy` first. If huggingface.co is not reachable, export `HF_ENDPOINT=https://hf-mirror.com`.
 
 Disable NUMA balancing on the host before benchmarking:
 
@@ -236,3 +239,59 @@ Pure decode uses `METHOD=warm` with DSpark: each case first runs the same prompt
 ### 9. Evaluation result reference
 
 Please refer to [dsv4.1-flash-mi325x-performance-1209.md](dsv4.1-flash-mi325x-performance-1209.md).
+
+### 10. Prefill validation: TP4 + prefill CP + MegaMoE TP (branch `dsv41-flash-gfx942-prefill`)
+
+This section validates prefill performance of a different 8-GPU deployment: two TP4 instances (GPU 0–3 / 4–7, one NUMA node each) behind a router. Each instance:
+
+| Phase | Parallelism |
+| --- | --- |
+| Prefill | Context parallel (`--enable-prefill-cp --attn-cp-size 4 --cp-strategy interleave`): every rank prefills 1/4 of the new tokens with all 64 heads; KV is all-gathered and every rank keeps the whole KV |
+| Decode | Attention TP over heads (`--enable-cp-decode-attn-tp`): every rank holds the whole batch and computes 16 heads |
+| MoE | MegaMoE TP (`--moe-a2a-backend megamoe`, `SGLANG_GFX942_MEGA_MOE=tp`): every rank holds all 384 experts at I/4; input all-gather and output reduce-scatter inside the kernel for prefill, a second `ar` instance for decode |
+
+Plus this branch's gfx942 switches (block-32 FP8 GEMM configs, BF16 weight cache, wo_a W8A16, sparse-attention head groups) and `--mem-fraction-static 0.89`.
+
+**Sources.** The SGLang MegaMoE integration (`python/sglang/srt/layers/moe/mega_moe_gfx942.py` and its hooks) is merged from `https://github.com/luocheng25/sglang` branch `deepseek_v4.1_mi325` at `2437c456f9`. The kernels are used as is from `https://github.com/luocheng25/aiter` branch `luocheng/mega-tp-v41-tp4` at `30f5a30c5` (M25), imported next to the installed AITER (`/opt/aiter` is unchanged). They need FlyDSL 0.5.3 in the server process; the rest of this guide keeps FlyDSL 0.4.0, so 0.5.3 is installed separately in `/opt/flydsl053`.
+
+**Setup.** Install SGLang from this branch (it already contains the `sglang-0001` fix, so the patch step reports "already applied"; the Pro worktree is not needed):
+
+```bash
+cd /root/workspace
+git clone https://github.com/bozha1115/sglang -b dsv41-flash-gfx942-prefill
+cd sglang/evaluation
+SGLANG_REPO=https://github.com/bozha1115/sglang.git SGLANG_COMMIT=dsv41-flash-gfx942-prefill WITH_SGLANG_DEV=0 \
+  bash setup/setup_env.sh 2>&1 | tee setup_env.log
+source /opt/dsv4/env.sh
+bash setup/verify_env.sh          # includes the FlyDSL 0.5.3 / MegaMoE TP checks
+```
+
+**Launch.** One instance per 4 GPUs; the first start traces every MegaMoE kernel size at load (a few minutes):
+
+```bash
+mkdir -p logs
+bash /opt/scripts/server_dsv41flash_tp4_cp_megamoe.sh > logs/server_c0.log 2>&1 &                              # GPU 0-3, :30001
+DEVS=4,5,6,7 NUMA=1 PORT=30002 bash /opt/scripts/server_dsv41flash_tp4_cp_megamoe.sh > logs/server_c1.log 2>&1 &  # GPU 4-7, :30002
+until curl -sf -m 5 http://127.0.0.1:30001/health >/dev/null && curl -sf -m 5 http://127.0.0.1:30002/health >/dev/null; do sleep 10; done
+```
+
+`bash /opt/scripts/server_dsv41flash_tp4_cp_megamoe.sh --help` lists the settings; `OPT=0` turns this branch's switches off. If the container has no `numactl`, add `SGLANG_NUMA_BIND_V2=0`. Then start a router on port 30000 with round-robin policy over `http://127.0.0.1:30001` and `http://127.0.0.1:30002`, for example the `sgl-router` binary built from `sgl-router/` (`--policy round_robin --disable-circuit-breaker --retry-max-attempts 1`).
+
+**Benchmark.** Run the accuracy checks of section 5 against each instance (`URL=http://127.0.0.1:30001`, `:30002`). The benchmark scripts of sections 6–7 support two instances: with `WORKER_PORTS="30001 30002"`, cache flushes, shared-prefix warm-up and pure-decode warm-up go to every instance, while measured requests go through the router at `$PORT`. A router without `/health` needs `HEALTH_PATH=/v1/models`. When comparing with instances that run `--attn-dp-size N`, also set `WARM_REPEAT=N` so the shared prefix reaches every DP rank's radix cache. Example (the subset used for validation):
+
+```bash
+export PORT=30000 WORKER_PORTS="30001 30002" HEALTH_PATH=/v1/models
+ISLS="32768 65536 131072" OSLS="1024" CACHES="0 0.6 0.9" ./run_matrix.sh 64 results/c2x4_matrix.jsonl
+ISLS="32768" OSLS="1024" CONCS="16 32 64" ./run_conc_sweep.sh results/c2x4_conc.jsonl
+cd pd_split && mkdir -p logs results
+ISLS="32768 65536 131072" CACHES="0 0.9" CONCS="4 16" ./run_pure_prefill.sh results/c2x4_prefill_scen1.jsonl
+ISLS=65536 CACHES=0.85 CONCS="4 8 16 32" ./run_pure_prefill.sh results/c2x4_prefill_scen2.jsonl
+ISLS=20480 CACHES=0.9 CONCS="4 8 16 32" ./run_pure_prefill.sh results/c2x4_prefill_scen3.jsonl
+METHOD=warm ISLS=32768 OSLS=1024 CONCS="8 32" ./run_pure_decode.sh results/c2x4_decode_scen1.jsonl
+```
+
+**Notes.**
+
+- KV: decode attention TP keeps the whole KV on every rank, so one instance holds about 43M tokens at `--mem-fraction-static 0.89`. Two instances keep separate radix caches; route by prefix if requests share prefixes.
+- FlyDSL 0.5.3 traces its kernels into `FLYDSL_RUNTIME_CACHE_DIR` (default `~/.cache/flydsl053`) and also writes `aiter/jit/flydsl_aot/` under `/opt/aiter`.
+- First results (one 4-GPU instance against this branch's TP4 + `--attn-dp-size 4` with the same switches, warm pure decode 32K/1K, pure prefill 32K cache 0): decode TPOT −33% / −26% at concurrency 4 / 8; prefill throughput +3% / −5% at concurrency 4 / 8; greedy re-check 19.0–20.0 mismatches per 1K tokens with 0 severe, needle 9/9. See the commit messages of this branch for the test conditions.
