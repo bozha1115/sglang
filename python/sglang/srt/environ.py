@@ -1110,6 +1110,31 @@ class Envs:
     SGLANG_AMD_FLYDSL_MEGA_MOE_DECODE_MTPR = EnvInt(0)
     SGLANG_AMD_FLYDSL_MEGA_QUANT = EnvStr("")
     SGLANG_AITER_MEGA_RANK_SYNC = EnvBool(False)
+    # gfx942 MegaMoE for DeepSeek-V4.1 behind --moe-a2a-backend megamoe (layers/moe/mega_moe_gfx942.py):
+    # "tp" (MegaMoeTPGfx942, ag_rs, --ep-size 1) | "ep" (MegaMoEGfx942, EP over the TP group) | "" (off).
+    SGLANG_GFX942_MEGA_MOE = EnvStr("")
+    # Most rows one rank passes to one forward (TP max_local_tokens, EP max_tok_per_rank); 0: 8192.
+    SGLANG_GFX942_MEGA_MOE_MAX_LOCAL_TOKENS = EnvInt(0)
+    # EP: decode-sized calls up to this many rows per rank take the small_M kernel; 0 disables it.
+    SGLANG_GFX942_MEGA_EP_SMALL_M = EnvInt(64)
+    # EP: x's FP8 scales, per_1x128 or per_token.
+    SGLANG_GFX942_MEGA_EP_X_QUANT = EnvStr("per_1x128")
+    # TP: replicated rows (decode under CP decode attention TP) on a second, comm_mode "ar" instance of each layer
+    # that shares the ag_rs one's routed weights; off: split those rows over the ranks into the ag_rs layer and
+    # all-gather the output.
+    SGLANG_GFX942_MEGA_TP_DECODE_AR = EnvBool(False)
+    # TP: run the first layer once per batch-size tier at load time (FlyDSL traces every kernel specialization on
+    # its first use in a process: ~10 s stalls on the first prefills otherwise).
+    SGLANG_GFX942_MEGA_TP_WARMUP = EnvBool(True)
+    # TP: keep TUNE's stream-tier H-split of the ag_rs layer (dp_stream_hsplit, M_r 256-864 from aiter M16); off:
+    # those batches take the TP path. From aiter M17 it reads the prefill H-split's w2h (no memory of its own;
+    # before that, a w2 copy of ~624 MB per layer per rank).
+    SGLANG_GFX942_MEGA_TP_STREAM_HSPLIT = EnvBool(True)
+    # TP: build both instances w2h_only (aiter M20-M24: w2 only in the H-split layout, which every tier reads; the ar
+    # instance borrows the ag_rs one's weights): ~0.6 GB less per layer per rank, some tiers 1-11% slower.
+    SGLANG_GFX942_MEGA_TP_W2H_ONLY = EnvBool(False)
+    # EP: run the layer once per batch-size tier at load time (as SGLANG_GFX942_MEGA_TP_WARMUP).
+    SGLANG_GFX942_MEGA_EP_WARMUP = EnvBool(True)
     SGLANG_AITER_MEGA_EPLB_PREFILL_ONLY = EnvBool(False)
     SGLANG_AITER_MEGA_EPLB_FUSED_MAP_RECORD = EnvBool(False)
     # Above 8192 tokens of context, aiter's non-static workspace is large enough
