@@ -1798,6 +1798,8 @@ class MQALayer(MqaAttentionBase):
         mode = forward_batch.forward_mode
         return (
             self.gfx942_wo_a_w8a16 is not None
+            # the FP8 copy holds every group: off while CP decode attention TP shards them
+            and self.n_local_groups == self.n_groups
             and (mode.is_decode() or mode.is_target_verify())
             and 0 < o.shape[0] <= self.gfx942_wo_a_w8a16_max_rows
             and o.dtype == torch.bfloat16

@@ -1514,6 +1514,10 @@ class Fp8LinearMethod(LinearMethodBase):
                 )
 
             cached_weight = getattr(layer, "_block_fp8_bf16_weight", None)
+            if cached_weight is not None and cached_weight.shape != layer.weight.shape:
+                # The weight is a temporary shard (CP decode attention TP slices it per
+                # call); the cache holds the full weight, so take the FP8 path.
+                cached_weight = None
             extra_kwargs = (
                 {"weight_bf16": cached_weight} if cached_weight is not None else {}
             )
