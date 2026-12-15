@@ -210,7 +210,7 @@ class DpPaddingMode(IntEnum):
         """``global_num_tokens``: a decode capture's per-rank token counts."""
         # TODO(kkhuang-amd): noqa, temporary work-around for rocm 7.0.0 alpha
         # it can be safely removed later, once RCCL fixed
-        if _USE_ROCM700A_WA or (
+        if (_USE_ROCM700A_WA and not envs.SGLANG_DP_DECODE_MAX_LEN.get()) or (
             global_num_tokens is not None
             and _decode_sum_len_fits_custom_all_reduce(global_num_tokens)
         ):
@@ -226,7 +226,8 @@ def _decode_sum_len_fits_custom_all_reduce(global_num_tokens: List[int]) -> bool
     from sglang.srt.layers.moe.utils import get_moe_a2a_backend
 
     if (
-        dp_gather_width() <= 1
+        envs.SGLANG_DP_DECODE_MAX_LEN.get()
+        or dp_gather_width() <= 1
         or len(global_num_tokens) <= 1
         or min(global_num_tokens) == 0
         or not get_moe_a2a_backend().is_none()

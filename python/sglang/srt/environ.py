@@ -1025,6 +1025,10 @@ class Envs:
     # symmetric-memory kernel), OFF elsewhere (would fall back to RCCL); override
     # explicitly to force on/off on any platform.
     SGLANG_DP_USE_REDUCE_SCATTER = EnvBool(_default_hip)
+    # Attention-DP decode: drop the summed-buffer all-reduce (SUM_LEN) preference, including the
+    # SGLANG_USE_ROCM700A capture override, so balanced batches gather with all-gather and combine
+    # with reduce-scatter (MAX_LEN) instead of zero-fill + copy around two all-reduces.
+    SGLANG_DP_DECODE_MAX_LEN = EnvBool(False)
     # Quantize the variable-length DP-MoE gather payload (SGLANG_DP_USE_GATHERV
     # path, prefill/extend only) to fp8-e4m3 with per-token-group-128 scales:
     # halves the gathered hidden-state bytes over NCCL; the combine
