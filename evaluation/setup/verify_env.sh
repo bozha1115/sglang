@@ -21,7 +21,7 @@ echo "== source commits"
 # Expected commits follow setup_env.sh's SGLANG_COMMIT / AITER_COMMIT when they are set (Pro guide §2).
 SGLANG_EXPECT="${SGLANG_COMMIT:-3a2925fee}"; SGLANG_EXPECT="${SGLANG_EXPECT:0:9}"
 AITER_EXPECT="${AITER_COMMIT:-2f8175a13}"; AITER_EXPECT="${AITER_EXPECT:0:9}"
-for spec in "/opt/sglang $SGLANG_EXPECT" "/opt/aiter $AITER_EXPECT" "/opt/sglang-dev 3a2925fee"; do
+for spec in "/opt/sglang $SGLANG_EXPECT" "/opt/aiter $AITER_EXPECT"; do
   set -- $spec
   [[ -d $1 ]] || { echo "  --   $1 not present"; continue; }
   h=$(git -C "$1" rev-parse HEAD 2>/dev/null)

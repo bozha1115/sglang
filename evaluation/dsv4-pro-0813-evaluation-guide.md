@@ -40,13 +40,12 @@ git clone https://github.com/bozha1115/sglang -b dsv41-flash-gfx942
 cd sglang/evaluation
 export SGLANG_REPO=https://github.com/bozha1115/sglang.git
 export SGLANG_COMMIT=6da5f6419628f49c0cd3eda3500764f609eacc5f
-export WITH_SGLANG_DEV=0
 bash setup/setup_env.sh 2>&1 | tee setup_env.log
 source /opt/dsv4/env.sh
 bash setup/verify_env.sh          # last line must be: ALL CHECKS PASSED
 ```
 
-`verify_env.sh` checks `/opt/sglang` against `SGLANG_COMMIT`, so run it in the shell where `SGLANG_COMMIT` is exported. It reports `/opt/sglang-dev not present`; that is expected.
+`verify_env.sh` checks `/opt/sglang` against `SGLANG_COMMIT`, so run it in the shell where `SGLANG_COMMIT` is exported.
 
 **Save the image (required).** As soon as `verify_env.sh` passes for the first time, run on the host (not in the container):
 

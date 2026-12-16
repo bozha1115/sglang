@@ -2,11 +2,10 @@
 # Run as root inside a container started from ubuntu:22.04 (see ../README.md §1):
 #   bash <repo>/setup/setup_env.sh 2>&1 | tee setup_env.log
 # Result: Ubuntu 22.04 / system Python 3.10 / ROCm 10.0.0 / torch 2.12.0 / triton 3.8.0 (git 4cff872c),
-#         AITER in /opt/aiter, SGLang in /opt/sglang (+ /opt/sglang-dev), launchers in /opt/scripts.
+#         AITER in /opt/aiter, SGLang in /opt/sglang, launchers in /opt/scripts.
 # Re-runnable: finished steps are skipped. Overridable environment variables:
 #   SGLANG_COMMIT AITER_COMMIT  code versions (defaults below)
 #   APPLY_PATCHES=1             apply patches/sglang-0001 and aiter-0001 (0 = pristine commits)
-#   WITH_SGLANG_DEV=1           create /opt/sglang-dev for the Pro launcher
 #   MAX_JOBS=64                 compile parallelism
 set -euo pipefail
 
@@ -25,7 +24,6 @@ AITER_COMMIT="${AITER_COMMIT:-2f8175a13ef88efb1d29ac46864d2cc0c944cbe0}"
 FHT_REPO="${FHT_REPO:-https://github.com/jeffdaily/fast-hadamard-transform.git}"
 FHT_COMMIT="${FHT_COMMIT:-46efb7d776d38638fc39f3c803eaee3dd7016bd1}"
 APPLY_PATCHES="${APPLY_PATCHES:-1}"
-WITH_SGLANG_DEV="${WITH_SGLANG_DEV:-1}"
 export MAX_JOBS="${MAX_JOBS:-64}"
 export DEBIAN_FRONTEND=noninteractive
 export PIP_BREAK_SYSTEM_PACKAGES=1 PIP_ROOT_USER_ACTION=ignore
@@ -122,13 +120,6 @@ set +e; SGLANG_BUILD_RUST_EXTS="${SGLANG_BUILD_RUST_EXTS:-none}" SETUPTOOLS_SCM_
   "${PIP[@]}" "${CONS[@]}" -e ".[srt_hip_rocm101]"; rc=$?; set -e
 cp /tmp/dsv4_sglang_pyproject.toml pyproject.toml; cd /
 [[ $rc == 0 ]] || { echo "sglang install failed"; exit $rc; }
-
-if [[ "$WITH_SGLANG_DEV" == 1 ]]; then
-  if [[ ! -d /opt/sglang-dev ]]; then
-    git -C /opt/sglang worktree add -B moe-blockscale-gfx942 /opt/sglang-dev "$SGLANG_COMMIT"
-  fi
-  apply_once /opt/sglang-dev "$HERE"/patches/sglang-dev-0001-*.patch
-fi
 
 step "7/8 fast-hadamard-transform + pinned packages"
 if "$PY" -c 'import fast_hadamard_transform' 2>/dev/null; then echo "fast_hadamard_transform already installed"; else

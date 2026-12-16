@@ -17,7 +17,6 @@
 | `summarize_matrix.py` | Summarize matrix results into Markdown / CSV |
 | `pd_split/` | Pure prefill / pure decode benchmarks (scenarios 1–3, DSpark) |
 | `launch_server_pro.sh` | Launch DeepSeek-V4-Pro-0813; see the [Pro guide](dsv4-pro-0813-evaluation-guide.md) |
-| `launch_server_pro_dspark.sh` | Launch DeepSeek-V4-Pro-0813 + DSpark with the Triton MoE in this environment (`/opt/sglang-dev`; not covered by this guide) |
 
 All commands below run from `sglang/evaluation` unless noted otherwise.
 
@@ -68,13 +67,12 @@ docker run -it --name dsv4-flash-mi325x-2 --ipc=host --network=host --privileged
 | PyTorch / Triton | torch 2.12.0+rocm10.0.0, torchvision 0.27.0, torchaudio 2.11.0, triton 3.8.0+git4cff872c | system site-packages |
 | AITER | `https://github.com/AFDEAPAC/aiter` @ `2f8175a13` + `setup/patches/aiter-0001-*.patch` | `/opt/aiter` |
 | SGLang | `https://github.com/AFDEAPAC/sglang` @ `3a2925fee` + `setup/patches/sglang-0001-*.patch` | `/opt/sglang` |
-| SGLang (Pro) | same commit, git worktree + `setup/patches/sglang-dev-0001-*.patch` | `/opt/sglang-dev` |
 | sgl-kernel | built from `/opt/sglang` | system site-packages |
 | fast-hadamard-transform | `https://github.com/jeffdaily/fast-hadamard-transform` @ `46efb7d7` | `/opt/fast-hadamard-transform` |
 | Others | flydsl 0.4.0, transformers 5.12.1, xgrammar 0.2.1, deepseek-recipe 0.2.0 | system site-packages |
 | Other launchers | `setup/opt_scripts/` (TP4, V4-Flash, V4-Pro, sweep) | `/opt/scripts` |
 
-Options (set before the command): `SGLANG_COMMIT`, `AITER_COMMIT`, `APPLY_PATCHES=0` (skip `sglang-0001` / `aiter-0001`), `WITH_SGLANG_DEV=0` (skip `/opt/sglang-dev`), `MAX_JOBS` (default 64). The script can be re-run; finished steps are skipped. Behind a proxy, export `http_proxy` / `https_proxy` first. If huggingface.co is not reachable, export `HF_ENDPOINT=https://hf-mirror.com`.
+Options (set before the command): `SGLANG_COMMIT`, `AITER_COMMIT`, `APPLY_PATCHES=0` (skip `sglang-0001` / `aiter-0001`), `MAX_JOBS` (default 64). The script can be re-run; finished steps are skipped. Behind a proxy, export `http_proxy` / `https_proxy` first. If huggingface.co is not reachable, export `HF_ENDPOINT=https://hf-mirror.com`.
 
 Disable NUMA balancing on the host before benchmarking:
 

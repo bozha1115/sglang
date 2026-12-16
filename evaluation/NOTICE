@@ -3,7 +3,7 @@ This folder is licensed under the Apache License, Version 2.0 (see ../LICENSE).
 setup/patches/ contains modifications to third-party projects. Each patch is
 distributed under the license of the project it modifies:
 
-  sglang-0001-*.patch, sglang-dev-0001-*.patch
+  sglang-0001-*.patch
       SGLang  https://github.com/sgl-project/sglang (fork: https://github.com/AFDEAPAC/sglang)
       Apache License 2.0, Copyright SGLang Team
 

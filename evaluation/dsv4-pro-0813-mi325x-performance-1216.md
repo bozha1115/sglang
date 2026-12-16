@@ -6,7 +6,7 @@
 - Target model: [`deepseek-ai/DeepSeek-V4-Pro-0813`](https://huggingface.co/deepseek-ai/DeepSeek-V4-Pro-0813), `DeepseekV4ForCausalLM`, 61 layers, hidden 7168, 384 routed experts (top 6, intermediate 3072); routed experts MXFP4, other weights FP8 with 128 × 128 block scales; DSpark draft layer (`mtp.0.*`, block size 5) bundled in the checkpoint.
 - Source: SGLang [`6da5f6419628f49c0cd3eda3500764f609eacc5f`](https://github.com/bozha1115/sglang/tree/6da5f6419628f49c0cd3eda3500764f609eacc5f) (branch `dsv41-flash-gfx942`) and AITER [`2f8175a13ef88efb1d29ac46864d2cc0c944cbe0`](https://github.com/AFDEAPAC/aiter/tree/2f8175a13ef88efb1d29ac46864d2cc0c944cbe0) + `setup/patches/aiter-0001-*.patch` (Pro A16WMIX dispatch gate and tile rows). No SGLang patch: both Pro changes are commits on the branch.
 - Runtime: Python 3.10, ROCm 10.0.0 (`rocm-sdk` wheels), PyTorch `2.12.0+rocm10.0.0`, Triton `3.8.0+git4cff872c.rocm10.0.0`, FlyDSL `0.4.0`, transformers `5.12.1`, SGLang kernel `0.4.6.post1`. SGLang and AITER were loaded from source through `PYTHONPATH`, as the launcher does.
-- Environment: these numbers were measured in an earlier container that has the same ROCm, PyTorch, Triton and FlyDSL versions as the one built by [setup/setup_env.sh](setup/setup_env.sh) ([evaluation guide](dsv4-pro-0813-evaluation-guide.md) §1–2), but an older SGLang kernel build (`0.4.6.post1` instead of `0.4.10`). The same code produced the same results as an earlier run on SGLang `3a2925fee` + `sglang-dev-0001` (8 shared cases: output tok/s within ±1.4%).
+- Environment: these numbers were measured in an earlier container that has the same ROCm, PyTorch, Triton and FlyDSL versions as the one built by [setup/setup_env.sh](setup/setup_env.sh) ([evaluation guide](dsv4-pro-0813-evaluation-guide.md) §1–2), but an older SGLang kernel build (`0.4.6.post1` instead of `0.4.10`). The same code produced the same results as an earlier run on SGLang `3a2925fee` with the same two Pro changes applied as a patch (8 shared cases: output tok/s within ±1.4%).
 - Measurement date: 2026-12-16.
 
 ## Accuracy verification
@@ -98,7 +98,7 @@ Notes:
 
 ### Configuration choice
 
-Same 8 cases (32K / 64K / 128K input, output 1K, cache 0 / 90%, plus 32K with output 512 / 2K at cache 0%), DSpark on, measured on the earlier code (SGLang `3a2925fee` + `sglang-dev-0001`):
+Same 8 cases (32K / 64K / 128K input, output 1K, cache 0 / 90%, plus 32K with output 512 / 2K at cache 0%), DSpark on, measured on the earlier code (SGLang `3a2925fee` with the same two Pro changes applied as a patch):
 
 | MoE / dense GEMM | TPOT mean vs Triton MoE | Output tok/s vs Triton MoE | Severe (1 run) |
 | --- | --- | --- | --- |
