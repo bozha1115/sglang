@@ -16,7 +16,8 @@
 | `run_conc_sweep.sh` | High-concurrency sweep at cache 0%, 27 cases |
 | `summarize_matrix.py` | Summarize matrix results into Markdown / CSV |
 | `pd_split/` | Pure prefill / pure decode benchmarks (scenarios 1–3, DSpark) |
-| `launch_server_pro_dspark.sh` | Launch DeepSeek-V4-Pro-0813 + DSpark (not covered by this guide) |
+| `launch_server_pro.sh` | Launch DeepSeek-V4-Pro-0813; see the [Pro guide](dsv4-pro-0813-evaluation-guide.md) |
+| `launch_server_pro_dspark.sh` | Launch DeepSeek-V4-Pro-0813 + DSpark with the Triton MoE in this environment (`/opt/sglang-dev`; not covered by this guide) |
 
 All commands below run from `sglang/evaluation` unless noted otherwise.
 

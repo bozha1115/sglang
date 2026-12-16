@@ -18,7 +18,10 @@ for p in ["torch", "triton", "amd-aiter", "sglang", "sglang-kernel", "flydsl",
 PY
 
 echo "== source commits"
-for spec in "/opt/sglang 3a2925fee" "/opt/aiter 2f8175a13" "/opt/sglang-dev 3a2925fee"; do
+# Expected commits follow setup_env.sh's SGLANG_COMMIT / AITER_COMMIT when they are set (Pro guide §2).
+SGLANG_EXPECT="${SGLANG_COMMIT:-3a2925fee}"; SGLANG_EXPECT="${SGLANG_EXPECT:0:9}"
+AITER_EXPECT="${AITER_COMMIT:-2f8175a13}"; AITER_EXPECT="${AITER_EXPECT:0:9}"
+for spec in "/opt/sglang $SGLANG_EXPECT" "/opt/aiter $AITER_EXPECT" "/opt/sglang-dev 3a2925fee"; do
   set -- $spec
   [[ -d $1 ]] || { echo "  --   $1 not present"; continue; }
   h=$(git -C "$1" rev-parse HEAD 2>/dev/null)
@@ -45,5 +48,7 @@ PY
 echo "== launcher dry run"
 SGLANG_LAUNCHER_DRY_RUN=1 bash "$HERE/../launch_server_flash.sh" >/dev/null \
   && ok "launch_server_flash.sh resolves" || bad "launch_server_flash.sh dry run"
+SGLANG_LAUNCHER_DRY_RUN=1 bash "$HERE/../launch_server_pro.sh" >/dev/null \
+  && ok "launch_server_pro.sh resolves" || bad "launch_server_pro.sh dry run"
 
 [[ $fail == 0 ]] && echo "ALL CHECKS PASSED" || { echo "SOME CHECKS FAILED"; exit 1; }

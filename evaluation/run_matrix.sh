@@ -2,11 +2,11 @@
 # 全量矩阵：ISL {32K,64K,128K} x OSL {512,1K,2K} x cache {0,30,60,90}% = 36 组，并发 8，每组 N 条（默认 64）
 # 前提：服务已经启动，监听 127.0.0.1:$PORT
 #   Flash：./launch_server_flash.sh
-#   Pro + DSpark：./launch_server_pro_dspark.sh
+#   Pro：./launch_server_pro.sh（见 dsv4-pro-0813-evaluation-guide.md）
 # 用法: ./run_matrix.sh [num_prompts] [results_file]
 #   Flash（默认）：./run_matrix.sh 64 results/flash_matrix.jsonl
-#   Pro + DSpark：MODEL=/models/DeepSeek-V4-Pro-0813 SERVED=deepseek-v4-pro DATA=data_pro \
-#                 MODEL_TITLE="DeepSeek-V4-Pro-0813 + DSpark" ./run_matrix.sh 64 results/pro_dspark_matrix.jsonl
+#   Pro：MODEL=/models/DeepSeek-V4-Pro-0813 SERVED=deepseek-v4-pro DATA=data_pro \
+#        MODEL_TITLE="DeepSeek-V4-Pro-0813" ./run_matrix.sh 64 results/pro_matrix.jsonl
 #   - 中断后可以接着跑：结果文件里已有的场景会跳过（所以完整重测时要换一个新的结果文件名）
 #   - 只跑部分场景：ISLS="32768" OSLS="512 1024" CACHES="0 0.9" ./run_matrix.sh
 #   - DATA 目录里的数据必须是用同一个模型的 tokenizer 生成的（Flash 和 Pro 的 tokenizer 不一样）
