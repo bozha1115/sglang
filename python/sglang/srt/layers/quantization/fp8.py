@@ -2018,6 +2018,14 @@ class Fp8MoEMethod(FusedMoEMethodBase):
                     and w13_shape[1:] == (576, 2560)
                     and w2_shape[1:] == (5120, 144)
                 )
+                or (
+                    # DSV4-Pro TP8/EP1: hidden 7168, intermediate 3072/8 = 384
+                    # (already 128-aligned, no pad). Must match aiter's
+                    # A16WMIX dispatch gate behind the same env.
+                    get_bool_env_var("AITER_GFX942_DSV4_PRO_A16WMIX", "false")
+                    and w13_shape[1:] == (768, 3584)
+                    and w2_shape[1:] == (7168, 192)
+                )
             )
         )
         gfx942_exact_native_a16w4 = gfx942_exact_native_a16w4_ep1
