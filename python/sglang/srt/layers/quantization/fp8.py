@@ -515,7 +515,12 @@ class Fp8Config(QuantizationConfig):
             fp8_method = Fp8MoEMethod(self)
 
             if self.is_fp4_experts and self.dequant_fp4_to_fp8:
-                assert get_moe_runner_backend().is_auto(), (
+                # Triton applies swiglu_limit; the aiter fp8 block-scale MoE
+                # (asm 1-stage, CK 2-stage) behind auto drops it.
+                assert (
+                    get_moe_runner_backend().is_auto()
+                    or get_moe_runner_backend().is_triton()
+                ), (
                     f"{get_moe_runner_backend()} is not compatible with SGLANG_DSV4_FP4_DEQUANT=1"
                 )
                 return fp8_method
