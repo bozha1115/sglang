@@ -255,6 +255,7 @@ setsid nohup env MC_GID_INDEX=3 MOONCAKE_PROTOCOL=rdma HOST=0.0.0.0 \
   --disaggregation-transfer-backend mooncake \
   --disaggregation-ib-device "$IB_DEVS" \
   --disaggregation-bootstrap-port 8998 \
+  --enable-decoder-swa-bounded-replay \
   </dev/null > logs/server_prefill.log 2>&1 &
 
 until curl -sf -m 5 http://127.0.0.1:30000/health >/dev/null; do sleep 5; done && echo "Prefill READY"
@@ -272,12 +273,15 @@ setsid nohup env MC_GID_INDEX=3 MOONCAKE_PROTOCOL=rdma HOST=0.0.0.0 \
   --disaggregation-mode decode \
   --disaggregation-transfer-backend mooncake \
   --disaggregation-ib-device "$IB_DEVS" \
+  --enable-decoder-swa-bounded-replay \
   </dev/null > logs/server_decode.log 2>&1 &
 
 until curl -sf -m 5 http://127.0.0.1:30000/health >/dev/null; do sleep 5; done && echo "Decode READY"
 ```
 
-> **Note on RDMA NIC selection**: Use all `ACTIVE` Broadcom Thor2 RDMA ports (e.g. `bnxt_re0,bnxt_re1,bnxt_re2,bnxt_re3,bnxt_re4,bnxt_re5,bnxt_re7,bnxt_re8` on an 8×MI325X node; exclude any `DOWN` ports such as `bnxt_re6`). Restricting `--disaggregation-ib-device` to only 2 NICs (`bnxt_re0,bnxt_re1`) bottlenecks cross-node KV transfer across 8 GPUs and cuts effective prefill throughput by ~45%.
+> **Important notes on `--enable-decoder-swa-bounded-replay` and RDMA NICs**:
+> - On this branch (`3a2925fee`), single-node non-PD serving automatically enables `enable_decoder_swa_bounded_replay=True`, whereas ROCm PD mode defaults it to `False` unless explicitly passed. Omitting `--enable-decoder-swa-bounded-replay` reduces effective prefill throughput by ~45% (`~16k` vs `~29k tok/s`).
+> - Use all `ACTIVE` Broadcom Thor2 RDMA ports (e.g. `bnxt_re0,bnxt_re1,bnxt_re2,bnxt_re3,bnxt_re4,bnxt_re5,bnxt_re7,bnxt_re8` on an 8×MI325X node; exclude any `DOWN` ports such as `bnxt_re6`) for uniform traffic striping across all 8 NICs and headroom during bursty high-concurrency KV transfers.
 
 **Node A (`gpu-1`) — Rust PD Router (`sglang-router`, port 8000):**
 

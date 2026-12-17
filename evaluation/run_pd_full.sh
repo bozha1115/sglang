@@ -16,6 +16,7 @@ DECODE_URL="${DECODE_URL:-http://gpu-20:30000}"
 EXPECT_TP="${EXPECT_TP:-8}"
 EXPECT_BACKEND="${EXPECT_BACKEND:-mooncake}"
 MIN_IB_NICS="${MIN_IB_NICS:-8}"
+EXPECT_REPLAY="${EXPECT_REPLAY:-1}"
 MODEL="${MODEL:-/models/DeepSeek-V4.1-Flash}"
 SUFFIX="${SUFFIX:-}"
 MODEL_TITLE="${MODEL_TITLE:-DeepSeek-V4.1-Flash 1P1D${SUFFIX} (TP8+TP8)}"
@@ -30,12 +31,12 @@ curl -sf -m 10 "http://127.0.0.1:${PORT}/health" >/dev/null || {
   exit 1
 }
 
-echo "=== [$(date -Is)] Pre-flight check: GPUs (TP), backend, RDMA NICs ==="
-python3 - "$PREFILL_URL" "$DECODE_URL" "$EXPECT_TP" "$EXPECT_BACKEND" "$MIN_IB_NICS" <<'PY'
+echo "=== [$(date -Is)] Pre-flight check: GPUs (TP), backend, RDMA NICs, SWA replay ==="
+python3 - "$PREFILL_URL" "$DECODE_URL" "$EXPECT_TP" "$EXPECT_BACKEND" "$MIN_IB_NICS" "$EXPECT_REPLAY" <<'PY'
 import json, sys, urllib.request
 
-prefill_url, decode_url, exp_tp, exp_backend, min_nics = (
-    sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4], int(sys.argv[5])
+prefill_url, decode_url, exp_tp, exp_backend, min_nics, exp_replay = (
+    sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4], int(sys.argv[5]), int(sys.argv[6])
 )
 for role, url in [("prefill", prefill_url), ("decode", decode_url)]:
     with urllib.request.urlopen(f"{url}/server_info", timeout=10) as resp:
@@ -43,15 +44,18 @@ for role, url in [("prefill", prefill_url), ("decode", decode_url)]:
     tp = info.get("tp_size")
     mode = info.get("disaggregation_mode")
     backend = info.get("disaggregation_transfer_backend")
+    replay = info.get("enable_decoder_swa_bounded_replay")
     ib_raw = info.get("disaggregation_ib_device") or ""
     nics = [x.strip() for x in str(ib_raw).split(",") if x.strip()]
-    print(f"  [{role}] {url} | tp_size={tp} | mode={mode} | backend={backend} | ib_nics({len(nics)})={ib_raw}")
+    print(f"  [{role}] {url} | tp_size={tp} | mode={mode} | backend={backend} | replay={replay} | ib_nics({len(nics)})={ib_raw}")
     assert mode == role, f"{url}: expected disaggregation_mode={role}, got {mode}"
     assert tp == exp_tp, f"{url}: expected tp_size={exp_tp}, got {tp}"
     if exp_backend:
         assert backend == exp_backend, f"{url}: expected backend={exp_backend}, got {backend}"
     if min_nics > 0:
         assert len(nics) >= min_nics, f"{url}: expected >= {min_nics} RDMA NICs, got {len(nics)} ({ib_raw})"
+    if exp_replay:
+        assert replay is True, f"{url}: expected enable_decoder_swa_bounded_replay=True, got {replay}"
 print("Pre-flight check PASSED.")
 PY
 
