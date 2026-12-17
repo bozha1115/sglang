@@ -18,7 +18,7 @@
 | `pd_split/` | Pure prefill / pure decode benchmarks (scenarios 1–3, DSpark) |
 | `mooncake-rdma-setup-guide.md` | Generic Mooncake RDMA (ROCm/HIP) build, install, and 2-node verification guide (EN) |
 | `BUILD_MOONCAKE.md` | Detailed Mooncake ROCm/HIP build, rebuild, and troubleshooting guide (ZH) |
-| `run_pd_remaining.sh` | Unattended runner for 2-node 1P1D high-concurrency + Scenarios 1–3 benchmarks |
+| `run_pd_full.sh` | Unattended runner for 2-node 1P1D full suite (Pre-flight check + Needle + Matrix + High-Conc + Scenarios 1–3; supports `SUFFIX`) |
 | `launch_server_pro.sh` | Launch DeepSeek-V4-Pro-0813; see the [Pro guide](dsv4-pro-0813-evaluation-guide.md) |
 
 All commands below run from `sglang/evaluation` unless noted otherwise.
@@ -242,34 +242,42 @@ First complete the generic Mooncake RDMA build and 2-node verification in [moonc
 
 Use `setsid nohup` when launching background processes so they survive terminal/IDE disconnects.
 
-**Node A (`gpu-1`) — Prefill server (TP8, port 30000, bootstrap 8998):**
+**Node A (`gpu-1`) — Prefill server (TP8, port 30000, bootstrap 8998, all active RDMA NICs):**
 
 ```bash
 cd /root/workspace/sglang/evaluation && mkdir -p logs results
+IB_DEVS=$(rdma link show | awk '/bnxt_re.*state ACTIVE/{sub("/1","",$2); print $2}' | paste -sd,)
+echo "Node A ACTIVE IB_DEVS=$IB_DEVS"
+
 setsid nohup env MC_GID_INDEX=3 MOONCAKE_PROTOCOL=rdma HOST=0.0.0.0 \
   ./launch_server_flash.sh \
   --disaggregation-mode prefill \
   --disaggregation-transfer-backend mooncake \
-  --disaggregation-ib-device bnxt_re0,bnxt_re1 \
+  --disaggregation-ib-device "$IB_DEVS" \
   --disaggregation-bootstrap-port 8998 \
   </dev/null > logs/server_prefill.log 2>&1 &
 
 until curl -sf -m 5 http://127.0.0.1:30000/health >/dev/null; do sleep 5; done && echo "Prefill READY"
 ```
 
-**Node B (`gpu-20`) — Decode server (TP8, port 30000):**
+**Node B (`gpu-20`) — Decode server (TP8, port 30000, all active RDMA NICs):**
 
 ```bash
 cd /root/workspace/sglang/evaluation && mkdir -p logs results
+IB_DEVS=$(rdma link show | awk '/bnxt_re.*state ACTIVE/{sub("/1","",$2); print $2}' | paste -sd,)
+echo "Node B ACTIVE IB_DEVS=$IB_DEVS"
+
 setsid nohup env MC_GID_INDEX=3 MOONCAKE_PROTOCOL=rdma HOST=0.0.0.0 \
   ./launch_server_flash.sh \
   --disaggregation-mode decode \
   --disaggregation-transfer-backend mooncake \
-  --disaggregation-ib-device bnxt_re0,bnxt_re1 \
+  --disaggregation-ib-device "$IB_DEVS" \
   </dev/null > logs/server_decode.log 2>&1 &
 
 until curl -sf -m 5 http://127.0.0.1:30000/health >/dev/null; do sleep 5; done && echo "Decode READY"
 ```
+
+> **Note on RDMA NIC selection**: Use all `ACTIVE` Broadcom Thor2 RDMA ports (e.g. `bnxt_re0,bnxt_re1,bnxt_re2,bnxt_re3,bnxt_re4,bnxt_re5,bnxt_re7,bnxt_re8` on an 8×MI325X node; exclude any `DOWN` ports such as `bnxt_re6`). Restricting `--disaggregation-ib-device` to only 2 NICs (`bnxt_re0,bnxt_re1`) bottlenecks cross-node KV transfer across 8 GPUs and cuts effective prefill throughput by ~45%.
 
 **Node A (`gpu-1`) — Rust PD Router (`sglang-router`, port 8000):**
 
@@ -299,9 +307,9 @@ URL=http://127.0.0.1:8000 python3 -I needle_check.py pd_flash_needle $MODEL .cor
 PORT=8000 MODEL_TITLE="DeepSeek-V4.1-Flash 1P1D (TP8+TP8)" ./run_matrix.sh 64 results/pd_flash_matrix.jsonl
 PORT=8000 MODEL_TITLE="DeepSeek-V4.1-Flash 1P1D (TP8+TP8)" ./run_conc_sweep.sh results/pd_flash_conc_sweep.jsonl
 
-# 3. Real 1P1D Scenarios 1–3 (Prefill + Scenario 2/3 E2E)
-#    run_pd_remaining.sh chains remaining conc_sweep -> Scenario 2/3 -> Scenario 1 unattended
-setsid nohup bash ./run_pd_remaining.sh </dev/null >> logs/pd_full_bench.log 2>&1 &
+# 3. Full unattended 1P1D suite (Pre-flight check + Needle + Matrix + High-Conc + Scenarios 1–3)
+#    Set SUFFIX (e.g. SUFFIX=_8nic) to keep results separate from earlier runs; resumable by tag
+setsid nohup env SUFFIX=_8nic bash ./run_pd_full.sh </dev/null >> logs/pd_full_bench_8nic.log 2>&1 &
 ```
 
 > **Note on `correctness_check.py` in PD mode**: `sglang-router` returns `input_token_logprobs` on `/generate` but currently returns an empty list `[]` for `input_top_logprobs`, causing `correctness_check.py`'s rescore step to raise `IndexError`. The 48 generated outputs are still saved to `results/correctness_<tag>_gen.json`, and `severe` tokens (`p < 1%`) can be verified directly from `input_token_logprobs`.
