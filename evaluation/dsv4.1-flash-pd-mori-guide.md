@@ -81,9 +81,9 @@ SGLANG_LAUNCHER_DRY_RUN=1 ROLE=decode  ./launch_pd_mori_flash.sh
 #### 2.2 启动 Prefill 节点（Node P）
 ```bash
 mkdir -p logs results
-# 第一轮严格公平对比：保持与 Mooncake 相同的双口 bnxt_re0,bnxt_re1
+# 默认 IB_DEVICES=auto 自动启用本节点所有 ACTIVE 的 bnxt_re* 网卡（自动跳过 DOWN 端口）
 # 如有多网卡，建议同时传 DATA_IP=<P数据面IP> DATA_NIC=<P数据面网卡名>
-ROLE=prefill IB_DEVICES=bnxt_re0,bnxt_re1 MORI_IB_GID_INDEX=3 \
+ROLE=prefill IB_DEVICES=auto MORI_IB_GID_INDEX=3 \
   ./launch_pd_mori_flash.sh > logs/server_prefill_mori.log 2>&1 &
 
 until curl -sf -m 5 http://127.0.0.1:30000/health >/dev/null; do sleep 10; done
@@ -93,7 +93,7 @@ grep "The server is fired up and ready to roll" logs/server_prefill_mori.log
 #### 2.3 启动 Decode 节点（Node D）
 ```bash
 mkdir -p logs results
-ROLE=decode IB_DEVICES=bnxt_re0,bnxt_re1 MORI_IB_GID_INDEX=3 \
+ROLE=decode IB_DEVICES=auto MORI_IB_GID_INDEX=3 \
   ./launch_pd_mori_flash.sh > logs/server_decode_mori.log 2>&1 &
 
 until curl -sf -m 5 http://127.0.0.1:30000/health >/dev/null; do sleep 10; done
@@ -112,19 +112,20 @@ until curl -sf -m 5 http://127.0.0.1:8000/health >/dev/null; do sleep 5; done
 grep "Activated" logs/router_mori.log
 ```
 
-> **多口带宽扩展测试（可选）**：确认 P/D 两端全部 ACTIVE 的 `bnxt_re` 口同子网可达后，只需将 `IB_DEVICES=auto`（自动选择所有 ACTIVE `bnxt_re*` 并跳过 DOWN 端口）即可测试多口 RDMA 上限。
+> **多网卡端口对齐提示**：MoRI 按 GID 子网做 NIC↔NIC 配对。默认 `IB_DEVICES=auto` 会把节点上所有 `ACTIVE` 的同族网卡（如本集群的 8 张 `bnxt_re*`）全部用起来；若 P 和 D 节点的 DOWN 端口位置不一致，请手动传入两端共同 `ACTIVE` 的设备交集（例如 `IB_DEVICES=bnxt_re0,bnxt_re1,...`）；如需与双口 Mooncake 做严格同口径对照，也可显式指定 `IB_DEVICES=bnxt_re0,bnxt_re1`。
 
 ---
 
 ### 3. 跨机 MoRI RDMA 传输与精度门禁验证
 
 #### 3.1 验证跨机 RDMA KV 传输生效
-发送端到端请求前后读取 Broadcom `bnxt_re` 硬件计数器（注：`bnxt_re` 需查看 `hw_counters/tx_bytes`，标准 `counters/port_xmit_data` 可能保持为 0）：
+发送端到端请求前后读取所有 ACTIVE 的 Broadcom `bnxt_re` 硬件计数器（注：`bnxt_re` 需查看 `hw_counters/tx_bytes`，标准 `counters/port_xmit_data` 可能保持为 0）：
 
 ```bash
-# 请求前记录 RDMA 发送计数
-for d in bnxt_re0 bnxt_re1; do
-  echo "$d BEFORE: $(cat /sys/class/infiniband/$d/ports/1/hw_counters/tx_bytes)"
+# 请求前记录所有 ACTIVE 网卡的 RDMA 发送计数
+for d in /sys/class/infiniband/bnxt_re*; do
+  [[ "$(cat "$d/ports/1/state" 2>/dev/null)" == *ACTIVE* ]] || continue
+  echo "$(basename "$d") BEFORE: $(cat "$d/ports/1/hw_counters/tx_bytes")"
 done
 
 # 发送一条测试请求
@@ -132,9 +133,10 @@ curl -s http://127.0.0.1:8000/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{"model":"/models/DeepSeek-V4.1-Flash","messages":[{"role":"user","content":"Briefly explain RDMA."}],"max_tokens":64,"temperature":0}' | head -c 300; echo
 
-# 请求后再次检查（应看到两张网卡 tx_bytes 同步增长）
-for d in bnxt_re0 bnxt_re1; do
-  echo "$d AFTER:  $(cat /sys/class/infiniband/$d/ports/1/hw_counters/tx_bytes)"
+# 请求后再次检查（应看到各 ACTIVE 网卡 tx_bytes 同步增长）
+for d in /sys/class/infiniband/bnxt_re*; do
+  [[ "$(cat "$d/ports/1/state" 2>/dev/null)" == *ACTIVE* ]] || continue
+  echo "$(basename "$d") AFTER:  $(cat "$d/ports/1/hw_counters/tx_bytes")"
 done
 ```
 

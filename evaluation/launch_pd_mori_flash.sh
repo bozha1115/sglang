@@ -11,7 +11,7 @@
 #
 # 可覆盖变量（括号内为默认值）：
 #   ROLE                必填：prefill | decode
-#   IB_DEVICES          (bnxt_re0,bnxt_re1)  传 "auto" 则自动发现所有 ACTIVE 的 bnxt_re* 设备
+#   IB_DEVICES          (auto)               默认自动发现节点上所有 ACTIVE 的 bnxt_re* 设备；也可手动指定逗号列表
 #   IB_PREFIX           (bnxt_re)            IB_DEVICES=auto 时的设备前缀过滤
 #   MORI_IB_GID_INDEX   (3)                  RoCEv2 可路由 GID index（对应 Mooncake 的 MC_GID_INDEX）
 #   MORI_GPU_ARCHS      (gfx942)             MI325X 架构
@@ -33,7 +33,7 @@ ROLE="${ROLE:-}"
 [[ "$ROLE" == "prefill" || "$ROLE" == "decode" ]] || die "ROLE must be 'prefill' or 'decode' (got '${ROLE}')"
 
 IB_PREFIX="${IB_PREFIX:-bnxt_re}"
-IB_DEVICES="${IB_DEVICES:-bnxt_re0,bnxt_re1}"
+IB_DEVICES="${IB_DEVICES:-auto}"
 if [[ "$IB_DEVICES" == "auto" ]]; then
   IB_DEVICES="$(
     for d in /sys/class/infiniband/"${IB_PREFIX}"*; do
