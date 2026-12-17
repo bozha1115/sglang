@@ -16,6 +16,9 @@
 | `run_conc_sweep.sh` | High-concurrency sweep at cache 0%, 27 cases |
 | `summarize_matrix.py` | Summarize matrix results into Markdown / CSV |
 | `pd_split/` | Pure prefill / pure decode benchmarks (scenarios 1–3, DSpark) |
+| `mooncake-rdma-setup-guide.md` | Generic Mooncake RDMA (ROCm/HIP) build, install, and 2-node verification guide (EN) |
+| `BUILD_MOONCAKE.md` | Detailed Mooncake ROCm/HIP build, rebuild, and troubleshooting guide (ZH) |
+| `run_pd_remaining.sh` | Unattended runner for 2-node 1P1D high-concurrency + Scenarios 1–3 benchmarks |
 | `launch_server_pro.sh` | Launch DeepSeek-V4-Pro-0813; see the [Pro guide](dsv4-pro-0813-evaluation-guide.md) |
 
 All commands below run from `sglang/evaluation` unless noted otherwise.
@@ -104,6 +107,7 @@ Run the following steps in a second terminal from the same folder.
 ### 4. Generate benchmark data
 
 ```bash
+mkdir -p data
 MODEL=/models/DeepSeek-V4.1-Flash
 for ISL in 32768 65536 131072; do
   for C in 0 0.3 0.6 0.9; do
@@ -232,6 +236,76 @@ METHOD=warm ./run_pure_decode.sh results/pure_decode_warm_dspark.jsonl
 
 Pure decode uses `METHOD=warm` with DSpark: each case first runs the same prompts with output 16 to fill the radix cache, then runs the measured requests against the cached prompts. `round3_dspark.sh` runs this block end to end.
 
-### 9. Evaluation result reference
+### 9. Run 2-node PD disaggregation benchmark (Mooncake RDMA + sglang-router)
+
+First complete the generic Mooncake RDMA build and 2-node verification in [mooncake-rdma-setup-guide.md](mooncake-rdma-setup-guide.md) on both nodes (make sure `-DUSE_HIP=ON -DENABLE_MULTI_PROTOCOL=ON` is enabled and `sglang-router` is installed on the router node).
+
+Use `setsid nohup` when launching background processes so they survive terminal/IDE disconnects.
+
+**Node A (`gpu-1`) — Prefill server (TP8, port 30000, bootstrap 8998):**
+
+```bash
+cd /root/workspace/sglang/evaluation && mkdir -p logs results
+setsid nohup env MC_GID_INDEX=3 MOONCAKE_PROTOCOL=rdma HOST=0.0.0.0 \
+  ./launch_server_flash.sh \
+  --disaggregation-mode prefill \
+  --disaggregation-transfer-backend mooncake \
+  --disaggregation-ib-device bnxt_re0,bnxt_re1 \
+  --disaggregation-bootstrap-port 8998 \
+  </dev/null > logs/server_prefill.log 2>&1 &
+
+until curl -sf -m 5 http://127.0.0.1:30000/health >/dev/null; do sleep 5; done && echo "Prefill READY"
+```
+
+**Node B (`gpu-20`) — Decode server (TP8, port 30000):**
+
+```bash
+cd /root/workspace/sglang/evaluation && mkdir -p logs results
+setsid nohup env MC_GID_INDEX=3 MOONCAKE_PROTOCOL=rdma HOST=0.0.0.0 \
+  ./launch_server_flash.sh \
+  --disaggregation-mode decode \
+  --disaggregation-transfer-backend mooncake \
+  --disaggregation-ib-device bnxt_re0,bnxt_re1 \
+  </dev/null > logs/server_decode.log 2>&1 &
+
+until curl -sf -m 5 http://127.0.0.1:30000/health >/dev/null; do sleep 5; done && echo "Decode READY"
+```
+
+**Node A (`gpu-1`) — Rust PD Router (`sglang-router`, port 8000):**
+
+Wait until both `/health` endpoints return HTTP 200, then start the router in `--pd-disaggregation` mode (do not use `--worker-urls`, which performs regular load balancing without PD bootstrap):
+
+```bash
+setsid nohup python3 -m sglang_router.launch_router \
+  --pd-disaggregation \
+  --prefill http://gpu-1:30000 8998 \
+  --decode http://gpu-20:30000 \
+  --tokenizer-path /models/DeepSeek-V4.1-Flash/tokenizer.json \
+  --host 0.0.0.0 --port 8000 \
+  </dev/null > logs/router.log 2>&1 &
+
+until curl -sf -m 5 http://127.0.0.1:8000/health >/dev/null; do sleep 2; done && echo "Router READY"
+```
+
+**Accuracy and performance benchmarks via the router (`PORT=8000`):**
+
+`sglang-router` automatically forwards `/flush_cache` to both Prefill and Decode workers, so the existing benchmark scripts work unchanged by setting `PORT=8000` / `URL=http://127.0.0.1:8000`:
+
+```bash
+# 1. Needle retrieval (32K / 64K / 128K, pass criteria: 9/9)
+URL=http://127.0.0.1:8000 python3 -I needle_check.py pd_flash_needle $MODEL .corpus_ids.json
+
+# 2. Mixed serving: 36-case prefix-cache matrix + 27-case high-concurrency sweep
+PORT=8000 MODEL_TITLE="DeepSeek-V4.1-Flash 1P1D (TP8+TP8)" ./run_matrix.sh 64 results/pd_flash_matrix.jsonl
+PORT=8000 MODEL_TITLE="DeepSeek-V4.1-Flash 1P1D (TP8+TP8)" ./run_conc_sweep.sh results/pd_flash_conc_sweep.jsonl
+
+# 3. Real 1P1D Scenarios 1–3 (Prefill + Scenario 2/3 E2E)
+#    run_pd_remaining.sh chains remaining conc_sweep -> Scenario 2/3 -> Scenario 1 unattended
+setsid nohup bash ./run_pd_remaining.sh </dev/null >> logs/pd_full_bench.log 2>&1 &
+```
+
+> **Note on `correctness_check.py` in PD mode**: `sglang-router` returns `input_token_logprobs` on `/generate` but currently returns an empty list `[]` for `input_top_logprobs`, causing `correctness_check.py`'s rescore step to raise `IndexError`. The 48 generated outputs are still saved to `results/correctness_<tag>_gen.json`, and `severe` tokens (`p < 1%`) can be verified directly from `input_token_logprobs`.
+
+### 10. Evaluation result reference
 
 Please refer to [dsv4.1-flash-mi325x-performance-1209.md](dsv4.1-flash-mi325x-performance-1209.md).

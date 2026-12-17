@@ -370,6 +370,160 @@ Pure decode, output 350:
 
 The 8 pure prefill cases of scenarios 2 and 3 were re-run with DSpark on. TTFT mean changed by −0.4% to +1.6% (mean +0.44%), and the maximum concurrency that meets each SLO is unchanged. Scenario 1 pure prefill was not re-run with DSpark.
 
+## 2-Node PD Disaggregation (1P1D, TP8 + TP8, Mooncake RDMA)
+
+Measured on 2026-12-16 across two 8 × MI325X nodes (`gpu-1` as Prefill TP8 + Rust `sglang-router==0.3.2` on port 8000, `gpu-20` as Decode TP8) using Mooncake Transfer Engine (`-DUSE_HIP=ON -DENABLE_MULTI_PROTOCOL=ON`, RoCE v2 `MC_GID_INDEX=3`, `--disaggregation-ib-device bnxt_re0,bnxt_re1`). Same SGLang/AITER commits, ROCm 10.0.0 runtime, launcher defaults (`launch_server_flash.sh`, DSpark off), and tokenized corpus (`e7febad79977a341ba3179fd3673bc53`).
+
+- **Mooncake RDMA baseline** (`transfer_engine_bench`, single `bnxt_re0` 400GbE port, GPU 0 VRAM, `block_size=16384`, `10s`): **41.61 GB/s** (`198,427` batches, 0 errors).
+- **Accuracy verification** (via `sglang-router` port 8000):
+  - **Needle retrieval** (32K / 64K / 128K × 10 / 50 / 90% depth): **9 / 9** pass (`2.0s` @ 32K, `4.2s` @ 64K, `8.9s` @ 128K).
+  - **Greedy rescore** (48 prompts, `17,082` output tokens, scored via `input_token_logprobs`): **0 severe tokens** (`p < 1%`), confirming lossless cross-node KV transfer.
+
+### 1P1D Mixed serving: prefix-cache matrix (36 / 36 cases pass, 0 TPOT SLO violations)
+
+Concurrency **8**, **64 measured requests** per case. All 36 cases achieved 64/64 success with `TPOT mean` consistently between **13.53–17.02 ms** (versus up to `49.58 ms` on a single node), as decode is completely decoupled from prefill.
+
+#### 32K input (1P1D)
+
+| ISL/OSL | Target cache | Actual cache | TTFT P90 (s) | TPOT mean (ms) | TPOT P90 (ms) | Output tok/s | Total tok/s | Success |
+|---|---|---|---|---|---|---|---|---|
+| 32K/512 | 0% | 0.00% | 8.71 | 14.20 | 14.21 | 242.26 | 15747.06 | 64/64 |
+| 32K/512 | 30% | 29.22% | 4.72 | 15.06 | 15.08 | 327.78 | 21305.61 | 64/64 |
+| 32K/512 | 60% | 59.08% | 2.75 | 16.73 | 17.01 | 394.37 | 25633.92 | 64/64 |
+| 32K/512 | 90% | 88.60% | 2.76 | 16.76 | 17.00 | 430.81 | 28002.40 | 64/64 |
+| 32K/1K | 0% | 0.00% | 4.36 | 16.81 | 16.99 | 388.92 | 12834.42 | 64/64 |
+| 32K/1K | 30% | 29.22% | 4.40 | 16.77 | 16.99 | 405.52 | 13382.25 | 64/64 |
+| 32K/1K | 60% | 59.08% | 2.75 | 16.83 | 16.98 | 429.94 | 14188.05 | 64/64 |
+| 32K/1K | 90% | 88.60% | 2.78 | 16.85 | 16.98 | 450.59 | 14869.35 | 64/64 |
+| 32K/2K | 0% | 0.00% | 4.37 | 16.87 | 16.96 | 426.85 | 7256.52 | 64/64 |
+| 32K/2K | 30% | 29.22% | 4.40 | 16.86 | 16.96 | 436.63 | 7422.67 | 64/64 |
+| 32K/2K | 60% | 59.08% | 2.75 | 16.88 | 16.96 | 450.27 | 7654.66 | 64/64 |
+| 32K/2K | 90% | 88.60% | 2.75 | 16.87 | 16.95 | 461.65 | 7848.13 | 64/64 |
+
+#### 64K input (1P1D)
+
+| ISL/OSL | Target cache | Actual cache | TTFT P90 (s) | TPOT mean (ms) | TPOT P90 (ms) | Output tok/s | Total tok/s | Success |
+|---|---|---|---|---|---|---|---|---|
+| 64K/512 | 0% | 0.00% | 25.94 | 13.91 | 13.90 | 120.56 | 15552.40 | 64/64 |
+| 64K/512 | 30% | 29.61% | 17.15 | 13.95 | 13.98 | 165.54 | 21354.95 | 64/64 |
+| 64K/512 | 60% | 59.61% | 6.77 | 14.86 | 14.95 | 275.12 | 35490.36 | 64/64 |
+| 64K/512 | 90% | 89.38% | 2.97 | 16.80 | 17.09 | 412.77 | 53247.91 | 64/64 |
+| 64K/1K | 0% | 0.00% | 17.61 | 15.01 | 15.02 | 234.48 | 15241.00 | 64/64 |
+| 64K/1K | 30% | 29.61% | 8.56 | 15.97 | 16.04 | 317.83 | 20658.99 | 64/64 |
+| 64K/1K | 60% | 59.61% | 4.80 | 16.83 | 17.06 | 392.75 | 25528.54 | 64/64 |
+| 64K/1K | 90% | 89.38% | 2.95 | 16.90 | 17.05 | 439.70 | 28580.64 | 64/64 |
+| 64K/2K | 0% | 0.00% | 7.99 | 16.93 | 17.05 | 385.63 | 12725.95 | 64/64 |
+| 64K/2K | 30% | 29.61% | 6.58 | 16.93 | 17.04 | 404.75 | 13356.83 | 64/64 |
+| 64K/2K | 60% | 59.61% | 4.80 | 16.92 | 17.04 | 428.37 | 14136.33 | 64/64 |
+| 64K/2K | 90% | 89.38% | 2.98 | 16.94 | 17.03 | 454.87 | 15010.78 | 64/64 |
+
+#### 128K input (1P1D)
+
+| ISL/OSL | Target cache | Actual cache | TTFT P90 (s) | TPOT mean (ms) | TPOT P90 (ms) | Output tok/s | Total tok/s | Success |
+|---|---|---|---|---|---|---|---|---|
+| 128K/512 | 0% | 0.00% | 63.74 | 13.56 | 13.54 | 57.22 | 14706.27 | 64/64 |
+| 128K/512 | 30% | 29.81% | 44.85 | 13.53 | 13.54 | 77.87 | 20011.37 | 64/64 |
+| 128K/512 | 60% | 59.81% | 24.08 | 13.61 | 13.60 | 129.32 | 33235.51 | 64/64 |
+| 128K/512 | 90% | 89.77% | 3.37 | 16.83 | 17.18 | 377.08 | 96909.72 | 64/64 |
+| 128K/1K | 0% | 0.00% | 55.41 | 14.84 | 14.84 | 112.95 | 14571.11 | 64/64 |
+| 128K/1K | 30% | 29.81% | 36.48 | 14.89 | 14.90 | 152.92 | 19726.59 | 64/64 |
+| 128K/1K | 60% | 59.81% | 15.45 | 15.30 | 15.35 | 250.45 | 32307.87 | 64/64 |
+| 128K/1K | 90% | 89.77% | 3.36 | 16.95 | 17.13 | 417.95 | 53915.87 | 64/64 |
+| 128K/2K | 0% | 0.00% | 38.87 | 15.52 | 15.53 | 219.74 | 14282.85 | 64/64 |
+| 128K/2K | 30% | 29.81% | 19.51 | 16.46 | 16.54 | 293.94 | 19105.86 | 64/64 |
+| 128K/2K | 60% | 59.81% | 9.18 | 16.97 | 17.12 | 386.89 | 25147.99 | 64/64 |
+| 128K/2K | 90% | 89.77% | 3.35 | 17.02 | 17.12 | 441.81 | 28717.42 | 64/64 |
+
+### 1P1D Mixed serving: high concurrency (27 / 27 cases 100% success; 24 / 27 within TPOT SLO)
+
+Cache 0%, concurrency 16 / 32 / 64, 4 × concurrency requests per case. All 32K and 64K cases up to concurrency 64 keep `TPOT mean` at **13.89–19.22 ms** (compared to 42–168 ms on a single node). At 128K concurrency 64, all 256/256 requests succeed with aggregate throughput above the single-node baseline (`27,243–27,304 tok/s`), while `TPOT` rises above the 50 ms threshold.
+
+| Concurrency | ISL/OSL | TTFT P90 (s) | TPOT mean (ms) | TPOT P90 (ms) | Output tok/s | Total tok/s | Success |
+|---|---|---|---|---|---|---|---|
+| 16 | 32K/512 | 24.59 | 14.20 | 14.21 | 242.27 | 15747.48 | 64/64 |
+| 32 | 32K/512 | 56.59 | 14.18 | 14.19 | 249.05 | 16188.48 | 128/128 |
+| 64 | 32K/512 | 120.56 | 14.16 | 14.18 | 252.59 | 16418.54 | 256/256 |
+| 16 | 32K/1K | 20.24 | 16.91 | 17.11 | 453.59 | 14968.32 | 64/64 |
+| 32 | 32K/1K | 46.87 | 17.00 | 17.11 | 481.98 | 15905.48 | 128/128 |
+| 64 | 32K/1K | 110.12 | 17.04 | 17.10 | 497.50 | 16417.41 | 256/256 |
+| 16 | 32K/2K | 20.20 | 18.68 | 19.01 | 686.86 | 11676.56 | 64/64 |
+| 32 | 32K/2K | 39.27 | 19.11 | 19.32 | 900.18 | 15303.10 | 128/128 |
+| 64 | 32K/2K | 89.88 | 19.22 | 19.35 | 958.26 | 16290.40 | 256/256 |
+| 16 | 64K/512 | 58.98 | 13.91 | 13.90 | 120.43 | 15534.84 | 64/64 |
+| 32 | 64K/512 | 125.05 | 13.89 | 13.90 | 122.20 | 15763.97 | 128/128 |
+| 64 | 64K/512 | 257.56 | 13.89 | 13.90 | 122.94 | 15859.78 | 256/256 |
+| 16 | 64K/1K | 50.83 | 15.01 | 15.01 | 233.71 | 15191.04 | 64/64 |
+| 32 | 64K/1K | 116.94 | 15.00 | 15.01 | 240.68 | 15644.38 | 128/128 |
+| 64 | 64K/1K | 249.50 | 15.00 | 15.01 | 243.98 | 15858.80 | 256/256 |
+| 16 | 64K/2K | 40.81 | 17.13 | 17.37 | 441.20 | 14559.69 | 64/64 |
+| 32 | 64K/2K | 97.56 | 17.20 | 17.32 | 467.18 | 15416.81 | 128/128 |
+| 64 | 64K/2K | 228.52 | 17.25 | 17.31 | 481.86 | 15901.48 | 256/256 |
+| 16 | 128K/512 | 133.97 | 13.55 | 13.52 | 57.36 | 14741.03 | 64/64 |
+| 32 | 128K/512 | 274.91 | 13.53 | 13.53 | 57.76 | 14844.21 | 128/128 |
+| 64 | 128K/512 | 75.74 | 516.78 | 603.31 | 106.24 | 27304.34 | 256/256 |
+| 16 | 128K/1K | 126.00 | 14.84 | 14.84 | 112.92 | 14566.71 | 64/64 |
+| 32 | 128K/1K | 267.14 | 14.83 | 14.84 | 114.60 | 14782.77 | 128/128 |
+| 64 | 128K/1K | 292.59 | 222.25 | 300.36 | 211.58 | 27293.31 | 256/256 |
+| 16 | 128K/2K | 109.32 | 15.51 | 15.52 | 219.82 | 14288.04 | 64/64 |
+| 32 | 128K/2K | 250.16 | 15.51 | 15.52 | 226.08 | 14695.00 | 128/128 |
+| 64 | 128K/2K | 294.44 | 82.53 | 147.59 | 419.12 | 27242.96 | 256/256 |
+
+### 1P1D Scenarios 1–3 (with live Mooncake RDMA KV transfer)
+
+#### Scenario 1: Prefill (`output=1`, SLO: `TTFT mean ≤ 8 s`)
+
+Maximum concurrency that meets Scenario 1 SLO (1P1D with 2-port RDMA KV transfer; effective prefill throughput 13.3k–16.5k tok/s across all 48 cases, 100% success):
+
+| Input | Cache 0% | Cache 30% | Cache 60% | Cache 90% |
+|---|---|---|---|---|
+| 32K | 4 (7.65 s) | 4 (5.59 s) | 8 (6.27 s) | **≥ 32** (6.61 s) |
+| 64K | none (15.77 s @ 4) | none (11.43 s @ 4) | 4 (6.77 s) | 16 (6.93 s) |
+| 128K | none (33.65 s @ 4) | none (24.75 s @ 4) | none (14.80 s @ 4) | 8 (7.60 s) |
+
+#### Scenario 2: Prefill (`64K, cache 85%, output=1`)
+
+SLO: `TTFT mean ≤ 2 s, P50 ≤ 1.5 s, P90 ≤ 3.5 s, P95 ≤ 4 s, P99 ≤ 4.5 s`. Maximum concurrency meeting SLO: none.
+
+| Concurrency | Actual cache | TTFT mean (s) | P50 (s) | P90 (s) | P95 (s) | P99 (s) | Input tok/s | Prefill tok/s | Success | SLO |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 4 | 84.2% | 2.77 | 2.73 | 2.74 | 3.39 | 4.00 | 92462 | 14650 | 32/32 | Fail: TTFT mean / P50 |
+| 8 | 84.2% | 5.27 | 5.44 | 6.40 | 7.03 | 7.63 | 94860 | 15030 | 32/32 | Fail: TTFT |
+| 16 | 84.5% | 9.94 | 10.87 | 10.91 | 11.78 | 12.36 | 96798 | 15042 | 64/64 | Fail: TTFT |
+| 32 | 84.6% | 19.27 | 20.73 | 21.82 | 21.82 | 22.85 | 97696 | 15033 | 128/128 | Fail: TTFT |
+
+#### Scenario 2: 1P1D E2E (`64K, cache 85%, output=800`)
+
+SLO: `TTFT mean ≤ 2 s, P50 ≤ 1.5 s, P90 ≤ 3.5 s, P95 ≤ 4 s, P99 ≤ 4.5 s`, `TPOT mean ≤ 8.33 ms`. At `conc=4`, all TTFT SLOs pass while `TPOT mean = 15.73 ms` (achieving `≤ 8.33 ms` requires DSpark).
+
+| Concurrency | TPOT mean (ms) | P50 (ms) | P90 (ms) | P95 (ms) | P99 (ms) | ITL P99 (ms) | Output tok/s | Per-user tok/s | Success | SLO |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 4 | 15.73 | 15.93 | 15.94 | 15.94 | 15.94 | 16.22 | 224 | 63.6 | 16/16 | Fail: TPOT mean 15.73 > 8.33 ms (TTFT Pass) |
+| 8 | 16.38 | 16.63 | 17.03 | 17.03 | 17.04 | 17.56 | 367 | 61.0 | 16/16 | Fail: TTFT & TPOT |
+| 16 | 17.96 | 17.87 | 19.10 | 19.12 | 19.12 | 20.68 | 597 | 55.7 | 32/32 | Fail: TTFT & TPOT |
+| 32 | 18.60 | 18.89 | 19.08 | 19.09 | 19.12 | 22.57 | 880 | 53.7 | 64/64 | Fail: TTFT & TPOT |
+
+#### Scenario 3: Prefill (`20K, cache 90%, output=1`)
+
+SLO: `TTFT P95 ≤ 7 s`. **Maximum concurrency meeting SLO: `32` (all pass).**
+
+| Concurrency | Actual cache | TTFT mean (s) | P50 (s) | P90 (s) | P95 (s) | P99 (s) | Input tok/s | Prefill tok/s | Success | SLO |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 4 | 88.8% | 0.83 | 0.55 | 2.16 | 2.29 | 2.29 | 98501 | 11081 | 32/32 | Pass |
+| 8 | 88.1% | 1.23 | 1.06 | 1.82 | 1.88 | 1.97 | 131175 | 15577 | 32/32 | Pass |
+| 16 | 89.2% | 2.17 | 2.06 | 2.68 | 2.68 | 2.81 | 147903 | 15946 | 64/64 | Pass |
+| 32 | 89.5% | 4.04 | 4.04 | 4.60 | **5.60** | 6.34 | **154395** | 16163 | 128/128 | **Pass** |
+
+#### Scenario 3: 1P1D E2E (`20K, cache 90%, output=350`)
+
+SLO: `TTFT P95 ≤ 7 s` and `TPOT P95 ≤ 30 ms`. **Maximum concurrency meeting SLO: `32` (all pass).**
+
+| Concurrency | TPOT mean (ms) | P50 (ms) | P90 (ms) | P95 (ms) | P99 (ms) | ITL P99 (ms) | Output tok/s | Per-user tok/s | Success | SLO |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 4 | 15.71 | 15.89 | 15.90 | 15.90 | 15.90 | 16.16 | 231 | 63.7 | 16/16 | Pass |
+| 8 | 16.33 | 16.59 | 16.89 | 16.89 | 16.89 | 17.36 | 398 | 61.2 | 16/16 | Pass |
+| 16 | 17.85 | 18.36 | 18.67 | 18.82 | 18.82 | 20.20 | 664 | 56.0 | 32/32 | Pass |
+| 32 | 19.14 | 19.68 | 20.67 | **20.68** | 20.68 | 22.21 | **1117** | 52.2 | 64/64 | **Pass** |
+
 ## Reproduction
 
 Use the [evaluation guide](dsv4.1-flash-evaluation-guide.md) for environment setup. From this folder, start a fresh server (guide §3), then:
@@ -382,4 +536,4 @@ python3 -I needle_check.py flash_needle $MODEL .corpus_ids.json
 ./run_conc_sweep.sh results/flash_conc_sweep.jsonl
 ```
 
-Pure prefill / pure decode and DSpark: guide §7 and §8.
+Pure prefill / pure decode and DSpark: guide §7 and §8. 2-node Mooncake RDMA PD disaggregation: [mooncake-rdma-setup-guide.md](mooncake-rdma-setup-guide.md) and guide §9.
