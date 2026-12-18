@@ -61,7 +61,10 @@ def fmt_case(tag: str) -> str:
         osl = fmt_len(int(kv["osl"]))
         cache = f"{float(kv.get('cache', 0)) * 100:.0f}%"
         conc = kv.get("conc", "8")
-        return f"C{conc} {isl}/{osl} c={cache}"
+        label = f"C{conc} {isl}/{osl} c={cache}"
+        if "note" in kv:
+            label += f" ({kv['note']})"
+        return label
     return tag
 
 

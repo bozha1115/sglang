@@ -182,6 +182,31 @@ python3 compare_pd_backends.py \
   --out results/compare_matrix_mooncake_vs_mori_8nic
 ```
 
+#### 4.2（可选）高频离散小块 KV 传输专项抽样对比
+原评测指南以 20K–128K 长上下文为主；如需专门对比高 QPS、短输入、小增量与无 `/flush_cache` 碎片化 KV 场景下 MoRI 与 Mooncake 的差异，可在两端分别执行 [run_pd_small_kv_sample.sh](./run_pd_small_kv_sample.sh)（共 8 组，单端约 10–15 分钟，缺失基线数据时自动跳过对比并正常退出）：
+
+```bash
+# MoRI 侧运行：
+PORT=8000 BACKEND_TAG=mori ./run_pd_small_kv_sample.sh
+
+# Mooncake 侧同口径运行（可选）：
+PORT=8000 BACKEND_TAG=mooncake ./run_pd_small_kv_sample.sh
+```
+
+两端都运行后会自动输出 `results/compare_small_kv_mooncake_vs_mori.md` / `.csv`。
+
+#### 4.3（可选）真实闭环多轮对话抽样对比
+如需模拟“上一轮输出真实拼接到下一轮输入、按会话逐轮递增”的多轮对话场景（支持 `--preset light|standard|stress|all`，三档分别为 `64×6` / `128×8` / `256×10`，全部三档单端约 6–8 分钟），可在两端分别执行 [bench_pd_multiturn.py](./bench_pd_multiturn.py)：
+
+```bash
+# MoRI 侧一键跑完三档：
+python3 bench_pd_multiturn.py --port 8000 --preset all --backend-tag mori_8nic_replay
+
+# Mooncake 侧一键跑完三档并自动对比（基线不存在时自动跳过并正常退出）：
+python3 bench_pd_multiturn.py --port 8000 --preset all --backend-tag mooncake_8nic_replay \
+  --compare-base results/pd_mori_8nic_replay_multiturn.jsonl --base-name MoRI-8NIC
+```
+
 ---
 
 ### 5. MoRI 专项排查与调优参数速查
