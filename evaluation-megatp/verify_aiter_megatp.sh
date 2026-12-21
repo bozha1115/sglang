@@ -4,7 +4,7 @@
 set -uo pipefail
 AITER_MEGATP_ROOT="${AITER_MEGATP_ROOT:-/opt/aiter-megatp}"
 VENV_MEGATP="${VENV_MEGATP:-/opt/venv-megatp}"
-AITER_MEGATP_COMMIT="${AITER_MEGATP_COMMIT:-a8386c5f132761e9896ec636227341a46a9bb101}"
+AITER_MEGATP_COMMIT="${AITER_MEGATP_COMMIT:-2020cbf72975e7d92b1d454c35020695322f4fc6}"
 CK_COMMIT=f93c029e09f67c983696eecac8e0e0350f3dbb54
 fail=0
 ok()  { echo "  OK   $*"; }
@@ -41,6 +41,7 @@ assert os.path.realpath(aiter.__file__).startswith(root + os.sep), f"aiter impor
 from aiter.ops.flydsl import a16wmix_fused_moe  # noqa: F401
 from aiter.ops.flydsl.kernels import moe_2stage_a16wmix_dsv41  # noqa: F401
 from aiter.ops.flydsl.kernels.mega_moe_tp_gfx942 import *  # noqa: F401,F403
+from aiter.ops.flydsl.mega_moe_tp_gfx942 import MODELS, MegaMoeTPGfx942  # noqa: F401  (w2h-v3 kernels)
 print("  OK   aiter", aiter.__file__)
 PY
 
