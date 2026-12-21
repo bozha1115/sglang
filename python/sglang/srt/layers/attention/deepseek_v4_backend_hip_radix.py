@@ -2392,14 +2392,29 @@ class DeepseekV4HipRadixBackend(
             device=device,
             whole_extend=late_layer_whole_extend(forward_batch, dspark=self.is_dspark),
         )
+        # An MoE a2a backend under attention TP pads the extend to a multiple of attn_tp_size (positions /
+        # out_cache_loc 0 on the padding rows) while the lengths stay real. The tail then takes the real tail rows
+        # only (not the contiguous view, which would carry the extend's padding) and pads them to a multiple of
+        # attn_tp_size again, so every rank's MoE share stays equal; every per-row field is padded alike.
+        tail_pad = 0
+        padded_extend = not (_DSV41_HIP_CP and is_cp_active(forward_batch)) and (
+            forward_batch.out_cache_loc.shape[0] > sum(extend_lens_cpu)
+        )
+        if padded_extend:
+            tail_pad = -sum(tail_lens_cpu) % get_parallel().attn_tp_size
         contiguous_start = (
-            extend_lens_cpu[0] - tail_lens_cpu[0] if len(extend_lens_cpu) == 1 else None
+            extend_lens_cpu[0] - tail_lens_cpu[0]
+            if len(extend_lens_cpu) == 1 and not padded_extend
+            else None
         )
         out_cache_loc = _tail_rows(
             forward_batch.out_cache_loc,
             token_indices=token_indices,
             contiguous_start=contiguous_start,
         )
+        if tail_pad:
+            out_cache_loc = F.pad(out_cache_loc, (0, tail_pad))
+            swa_replay_start = F.pad(swa_replay_start, (0, tail_pad))
         if _S15TM:
             # [s15tm] pinned and non-blocking: the deferred build runs while the stream is busy
             tail_lens = torch.tensor(tail_lens_cpu, dtype=torch.int32, pin_memory=True).to(
@@ -2460,6 +2475,12 @@ class DeepseekV4HipRadixBackend(
             token_indices=token_indices,
             contiguous_start=contiguous_start,
         )
+        if tail_pad:
+            # padding rows: req slot 0 and position 0, as the extend's own padding rows
+            metadata.low_ratio_req_indices = F.pad(
+                metadata.low_ratio_req_indices, (0, tail_pad)
+            )
+            positions = F.pad(positions, (0, tail_pad))
         metadata.low_ratio_pos_i64 = positions.to(torch.int64)
         if cp_tail is None:
             metadata.late_layer_tail = LateLayerTail(
@@ -2469,6 +2490,7 @@ class DeepseekV4HipRadixBackend(
                 extend_seq_lens_cpu=tail_lens_cpu,
                 swa_out_cache_loc=swa_out_cache_loc,
                 contiguous_start=contiguous_start,
+                pad_rows=tail_pad,
             )
         else:
             # Rows index this rank's extend; the KV stores and compressors take the
