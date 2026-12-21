@@ -132,6 +132,16 @@ def token_req_indices(forward_batch, *, num_tokens=None) -> torch.Tensor:
     assert forward_batch.forward_mode.is_extend(), (
         "the V4.1 torch attention path serves extend, target-verify and decode"
     )
+    lens_cpu = forward_batch.extend_seq_lens_cpu
+    real = sum(lens_cpu) if num_tokens is not None and lens_cpu is not None else None
+    if real is not None and num_tokens > real:
+        # An MoE a2a backend under attention TP (require_attn_tp_gather) pads the extend to a multiple of
+        # attn_tp_size (prepare_mlp_sync_batch) while extend_seq_lens keeps the real lengths: repeat_interleave's
+        # output_size must be their sum. The padded rows take req slot 0, like their positions / out_cache_loc (0).
+        req = torch.repeat_interleave(
+            req, forward_batch.extend_seq_lens.to(torch.int64), output_size=real
+        )
+        return torch.nn.functional.pad(req, (0, num_tokens - real))
     return torch.repeat_interleave(
         req, forward_batch.extend_seq_lens.to(torch.int64), output_size=num_tokens
     )
