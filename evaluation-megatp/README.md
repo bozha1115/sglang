@@ -13,6 +13,8 @@ old AITER and are not edited here.
 | [launch_flash_megamoe.sh](launch_flash_megamoe.sh) | One 4-GPU Flash instance with the MegaMoE TP kernels: `ROLE=prefill` (prefill CP4 + head-split decode) or `ROLE=decode` (plain TP4) |
 | [aiter-megatp-vs-old-1219.md](aiter-megatp-vs-old-1219.md) | Validation: old vs new AITER, correctness and performance on 3 deployments |
 | [megamoe-flash-1221.md](megamoe-flash-1221.md) | Validation: MegaMoE TP w2h-v3 vs M25 kernels on both instance types, determinism |
+| [launch_pro_megamoe.sh](launch_pro_megamoe.sh) | DeepSeek-V4-Pro-0813 on 8 GPUs (TP8) with the MegaMoE TP kernels, DSpark on |
+| [megamoe-pro-1223.md](megamoe-pro-1223.md) | Validation: Pro with MegaMoE TP vs the A16WMIX MoE, correctness and performance |
 
 ## What changes
 
@@ -99,6 +101,24 @@ SGLANG_LAUNCHER_DRY_RUN=1 ROLE=decode bash evaluation-megatp/launch_flash_megamo
 Extra arguments go to `sglang.launch_server`. Results, including what is not validated yet (PD disaggregation
 between the two roles, DSpark, Pro), are in [megamoe-flash-1221.md](megamoe-flash-1221.md).
 
+## MegaMoE TP for DeepSeek-V4-Pro
+
+`launch_pro_megamoe.sh` serves DeepSeek-V4-Pro-0813 on all 8 GPUs (TP8 / EP1) with the MoE on MegaMoE TP: every GPU
+holds all 384 routed experts at I/8 and 1/8 of the shared expert. The other settings are those of
+`evaluation/launch_server_pro.sh`, including DSpark. Like `launch_flash_megamoe.sh` it needs SGLang from this checkout
+(Pro support in `mega_moe_gfx942.py`: 128 × 128 shared-expert scales and hash-routed layers).
+
+```bash
+bash evaluation-megatp/launch_pro_megamoe.sh                       # port 30000, DSpark on
+DSPARK=0 PORT=30010 bash evaluation-megatp/launch_pro_megamoe.sh   # DSpark off
+SGLANG_LAUNCHER_DRY_RUN=1 bash evaluation-megatp/launch_pro_megamoe.sh
+```
+
+Accuracy checks and benchmarks of the [Pro guide](../evaluation/dsv4-pro-0813-evaluation-guide.md) (§4–6) run against
+it unchanged (`SERVED=deepseek-v4-pro`). Results are in [megamoe-pro-1223.md](megamoe-pro-1223.md): correctness as
+the Pro guide's reference, and against the A16WMIX MoE on this AITER TTFT −17% and TPOT −6% to −15% on 32K input /
+1K output.
+
 ## Rollback
 
 Launch with the `evaluation/` launchers directly, as before. They use `/opt/aiter` and
@@ -116,5 +136,12 @@ were run on the same machine with the same SGLang and settings:
 | 2 × (TP4 + attn-DP4), A16WMIX | PASS → PASS, 44/44 cells | TPOT 0.986, prefill tok/s 1.004 |
 | TP8, A16WMIX (guide launcher) | same rare A16WMIX synonym tokens on both (3 vs 2 in 8 rounds) | decode TPOT −1.1~−1.6%, prefill flat |
 
-DeepSeek-V4-Pro-0813 and DSpark have not been validated on this AITER yet. Keep using
-`evaluation/` for those.
+DeepSeek-V4-Pro-0813 and DSpark on this AITER (2026-12-23):
+
+| Deployment | Result |
+| --- | --- |
+| Pro TP8, MegaMoE TP (`launch_pro_megamoe.sh`) | mismatch 19.5–20.4 per 1K with DSpark, 18.3 without, severe 0, needle 9/9; see [megamoe-pro-1223.md](megamoe-pro-1223.md) |
+| Pro TP8, A16WMIX (`evaluation/launch_server_pro.sh` with its `PYTHONPATH` pointed at this AITER and SGLang, test only) | severe 0, needle 9/9, but mismatch 22.0–22.6 with DSpark and 21.2 without, about 3 per 1K above the old AITER with the same SGLang; use the MegaMoE launcher |
+| Flash TP8 with DSpark (`DSPARK=1 launch_megatp.sh`) | mismatch 19.9 per 1K, severe 1 (fluent), needle 9/9, accept length as the guide |
+
+The old `evaluation/` setup stays the reference for the numbers measured there.
