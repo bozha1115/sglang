@@ -1,5 +1,15 @@
 # DeepSeek-V4.1-Flash FP8 GEMM 优化（gfx942 / MI325X，SGLang a512ebfa26）
 
+## 分支用途与保存状态（2026-12-23）
+
+`dsv41-flash-gfx942-fp8-gemm` 是 gfx942 FP8 GEMM 的专项开发与调参留档分支，不是当前部署推荐分支，也不表示已合入上游。
+本次归档将原先仅保存在本地工作区的 TP4 / TP4+attn-DP4 调参脚本、6 份配置和 12 份原始结果纳入版本控制，避免容器清理后丢失。
+
+- 新增 TP4 数据是历史单卡 kernel 调参记录，计时使用固定输入、允许缓存复用；软件版本及当时运行时代码提交未完整记录。
+- 归档整理时仅验证脚本语法、模拟任务成功/失败处理、结果到配置的再生成一致性；未重跑 GPU 调参、模型精度或 TP4 端到端性能测试。
+- 下文已有端到端/精度数据属于原先注明的测试设置，不能当作新增 TP4 配置的验证结果。使用这些配置部署前，应在目标环境重新验证。
+- `configs_tp4/` 是 benchmark 留档，不会由本次提交自动安装到运行时配置目录；本次归档不包含 `/opt/sglang` 中其他未提交的运行时代码。
+
 ## 根因
 - 模型权重为 `weight_block_size=[32,32]`、ue8m0 scale；`dispatch_w8a8_block_fp8_linear` 对非 128 block 一律走 SGLang Triton kernel（AITER/CK 不参与）。
 - 配置文件名含 `N,K,device_name,block_shape`，镜像中 MI325X 只有 DeepSeek-V3 形状（hidden 7168、block [128,128]），本模型 6 个形状全部回退默认配置（64x32x32 tile）。
@@ -33,6 +43,37 @@ bash run_all.sh                                  # 调参（8 卡约 8 分钟）
 python3 -I gen_configs.py results configs        # 生成 JSON，复制到 python/sglang/kernels/ops/gemm/configs/
 python3 -I verify_sglang_path.py; python3 -I verify_quant.py   # 单卡正确性 + 前后对比
 ```
+
+### TP4 / TP4+attn-DP4 补充调参
+
+`run_tp4.sh` 补齐下列 6 个 `(N, K)` 形状；这是单卡 kernel 调参，脚本本身不启动 TP/DP 服务。
+
+| 适用配置 | 层 | `(N, K)` |
+|---|---|---|
+| TP4+attn-DP4（attention TP=1） | wq_b / wo_b | `(32768, 1280)` / `(5120, 8192)` |
+| 纯 TP4（attention TP=4） | wq_b / wo_b | `(8192, 1280)` / `(5120, 2048)` |
+| 两者共用（共享专家按 TP4 切分） | gate/up / down | `(1152, 5120)` / `(5120, 576)` |
+
+Replicated 的 wqkv_a `(1792, 5120)`、indexer wq_b `(4096, 1280)`、Engram wkv `(25600, 6144)` 复用已有 TP8 结果，不重复调参。
+
+- 环境：需要 8 张空闲的 MI325X（gfx942）、可用的 `rocm-smi`，以及安装了本分支对应 kernel API 的 SGLang、PyTorch/ROCm、Triton；不是只检出 benchmark 脚本即可运行。存档 JSON 记录了设备名，但未记录软件版本和运行时代码提交，不能据此声称版本级严格复现。
+- 调度：6 个 decode 任务分别使用 GPU 0–5；prefill 分两组，每组 3 个形状顺序执行，使用 GPU 6/7。任一任务失败，等待其余任务结束后非零退出，不生成配置，也不打印 `ALL_DONE`。
+- decode 默认 M：`1,2,4,8,16,24,32,48,64,96,128,192,256`；prefill 默认 M：`64,128,256,512,1024,2048,4096,8192,16384`。扩大 decode 网格是为了覆盖 attn-DP token 汇总及 speculative verify 的较大 batch；实际 M 取决于运行时 batching。
+
+从本目录执行（会覆盖指定输出目录中的同名结果；保留存档时使用新的 `OUT`）：
+
+```bash
+bash run_tp4.sh
+OUT=/root/scratch/tp4-retune/results LOGS=/root/scratch/tp4-retune/logs bash run_tp4.sh
+DECODE_MS=1,8,32,64,128,256 bash run_tp4.sh
+python3 -I gen_configs.py results_tp4 configs_tp4
+```
+
+`OUT`、`LOGS` 可自定义；生成的配置仍写入本目录的 `configs_tp4/`。`results_tp4/` 存档 12 份结果（6 个形状各 decode/prefill 一份），`configs_tp4/` 存档 6 份配置，每份覆盖合并后的 19 个 M。
+生成器只选择 `ok=true` 的 `orig` / `hopper` 候选，排除未接入运行时的 `dq`；decode/prefill 的 M 重叠时选择计时更快者。配置不会自动安装到运行时，需人工确认后复制到目标 SGLang 的 `python/sglang/kernels/ops/gemm/configs/`。
+
+**计时与结论边界：** `graph_time_us` 对固定输入捕获多次调用，预热后回放 5 次取单次耗时中位数；不刷新 L2，也不轮换输入，因此属于固定输入、可复用缓存的测量，而非 cold-L2 测量（工作集大时也不保证全部驻留 L2）。计时包含 split-K 的归约，但不包含计时前完成的激活量化、TP/DP 通信或服务调度。
+这些存档用于保留该测量条件下的配置选择依据，不能直接推出 cold-L2 排名或端到端 TPOT/TTFT 收益；本节不新增 TP4 端到端或模型精度结论。
 
 ### 两种性能测试（互相独立，共用 `common.sh` 的版本切换与启停服务）
 | 用法 | 入口 | 默认内容 | 时长 | 输出（`$OUT_ROOT/...`） |

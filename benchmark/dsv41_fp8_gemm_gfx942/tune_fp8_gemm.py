@@ -125,9 +125,12 @@ def main():
     ap.add_argument("--mode", choices=["decode", "prefill"], required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--max-configs", type=int, default=0, help="调试用：每个家族只试前 N 个配置")
+    ap.add_argument("--ms", default="", help="Comma-separated M values overriding the mode's default grid")
     args = ap.parse_args()
     N, K = args.n, args.k
     Ms = DECODE_M if args.mode == "decode" else PREFILL_M
+    if args.ms:
+        Ms = [int(m) for m in args.ms.split(",")]
     torch.manual_seed(0)
     dev = "cuda"
 

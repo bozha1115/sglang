@@ -15,10 +15,12 @@ os.makedirs(out_dir, exist_ok=True)
 shapes = {}
 for p in glob.glob(os.path.join(res_dir, "*.json")):
     r = json.load(open(p))
+    if "best_by_family" not in r:  # Summary files are not tuning results.
+        continue
     shapes.setdefault((r["N"], r["K"]), {})[r["mode"]] = r
 
 for (N, K), modes in sorted(shapes.items()):
-    table = {}
+    table, table_us = {}, {}
     for mode in ("decode", "prefill"):
         r = modes.get(mode)
         if not r:
@@ -28,10 +30,13 @@ for (N, K), modes in sorted(shapes.items()):
             if not cands:
                 continue
             f = min(cands, key=lambda x: cands[x]["us"])
+            M = int(M)
+            if M in table_us and table_us[M] <= cands[f]["us"]:
+                continue  # Custom decode grids can overlap the prefill grid.
             cfg = dict(cands[f]["cfg"])
             if f == "orig":
                 cfg.pop("SPLIT_K", None)
-            table[int(M)] = cfg
+            table[M], table_us[M] = cfg, cands[f]["us"]
     name = f"N={N},K={K},device_name=AMD_Instinct_MI325X,dtype=fp8_w8a8,block_shape=[32, 32].json"
     with open(os.path.join(out_dir, name), "w") as fh:
         json.dump({str(m): table[m] for m in sorted(table)}, fh, indent=2)
