@@ -1113,6 +1113,9 @@ class Envs:
     # gfx942 MegaMoE for DeepSeek-V4.1 behind --moe-a2a-backend megamoe (layers/moe/mega_moe_gfx942.py):
     # "tp" (MegaMoeTPGfx942, ag_rs, --ep-size 1) | "ep" (MegaMoEGfx942, EP over the TP group) | "" (off).
     SGLANG_GFX942_MEGA_MOE = EnvStr("")
+    # aiter source trees the "tp" / "ep" kernels are imported from, next to the installed aiter.
+    SGLANG_MEGA_TP_AITER_SRC = EnvStr("")
+    SGLANG_MEGA_EP_AITER_SRC = EnvStr("")
     # Most rows one rank passes to one forward (TP max_local_tokens, EP max_tok_per_rank); 0: 8192.
     SGLANG_GFX942_MEGA_MOE_MAX_LOCAL_TOKENS = EnvInt(0)
     # EP: decode-sized calls up to this many rows per rank take the small_M kernel; 0 disables it.
@@ -1969,6 +1972,8 @@ class Envs:
     SGLANG_DSV41_TRITON_ATTN_PREFILL_LEAN = EnvBool(_default_gfx942)
     SGLANG_DSV41_TRITON_ATTN_EXTRA_CFGS = EnvBool(_default_gfx942)
     SGLANG_GFX942_TRITON_ATTN_INV_ROPE = EnvBool(_default_gfx942)
+    # Graph-captured decode rows with more than 16 query heads on the per-16-head-group HIP sparse launches.
+    SGLANG_GFX942_HIP_SPARSE_DECODE_HEAD_GROUPS = EnvBool(False)
     # gfx942 dual-scope sparse decode on triton_sparse_decode/sparse_mla_decode_gfx942.hip (h_q <= 16): QK^T on the
     # fp8 MFMA from the cached e4m3fnuz keys and a hi + lo fp8 split of q, PV on the bf16 MFMA with bf16 p, partials
     # merged by the par combine. MI308X, 32 requests x 6 verify rows, 8 heads: 125 us vs 256 us for the Triton path.

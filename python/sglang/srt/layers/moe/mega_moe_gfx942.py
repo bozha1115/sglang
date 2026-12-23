@@ -50,7 +50,6 @@ import importlib
 import importlib.abc
 import importlib.util
 import logging
-import os
 import re
 import sys
 import weakref
@@ -61,7 +60,7 @@ import torch
 import triton
 import triton.language as tl
 
-from sglang.srt.environ import envs
+from sglang.srt.environ import EnvField, envs
 from sglang.srt.runtime_context import get_parallel
 
 if TYPE_CHECKING:
@@ -203,13 +202,13 @@ def _unavailable(name: str):
 
 
 def _import_from_tree(
-    package: str, env: str, own: re.Pattern, module: str, stubs=None, extra=()
+    package: str, env: EnvField, own: re.Pattern, module: str, stubs=None, extra=()
 ):
     if package not in _LOADED:
-        src = os.environ.get(env, "")
+        src = env.get()
         if not src or not (Path(src) / "aiter" / "ops" / "flydsl").is_dir():
             raise RuntimeError(
-                f"SGLANG_GFX942_MEGA_MOE={mode()} needs {env} to point at an aiter tree with the kernels "
+                f"SGLANG_GFX942_MEGA_MOE={mode()} needs {env.name} to point at an aiter tree with the kernels "
                 f"(got {src!r})"
             )
         import aiter.ops.flydsl as installed
@@ -237,7 +236,7 @@ def load_tp():
     extra = ("aiter.utility.graph_alloc", "aiter.jit.utils.hip_runtime")
     return _import_from_tree(
         TP_PACKAGE,
-        "SGLANG_MEGA_TP_AITER_SRC",
+        envs.SGLANG_MEGA_TP_AITER_SRC,
         _TP_OWN,
         "mega_moe_tp_gfx942",
         stubs,
@@ -249,7 +248,7 @@ def load_ep():
     """``MegaMoEGfx942`` of ``$SGLANG_MEGA_EP_AITER_SRC``."""
     return _import_from_tree(
         EP_PACKAGE,
-        "SGLANG_MEGA_EP_AITER_SRC",
+        envs.SGLANG_MEGA_EP_AITER_SRC,
         _EP_OWN,
         "kernels.mega_moe_gfx942.mega_moe",
     )
