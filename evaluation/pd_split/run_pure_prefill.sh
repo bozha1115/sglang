@@ -34,7 +34,8 @@ for ISL in $ISLS; do
     alive || { echo "!! server not healthy, stop at $TAG"; exit 1; }
     echo "== [$(date +%T)] $TAG n=$N"
     flush
-    bench ${D%.jsonl}_warmup.jsonl 1 1 1 /dev/null > /dev/null 2>&1
+    # 共享前缀写进每个实例；实例开了 --attn-dp-size N 时设 WARM_REPEAT=N，覆盖每个 DP rank 的 radix cache
+    for r in $(seq ${WARM_REPEAT:-1}); do each_worker bench ${D%.jsonl}_warmup.jsonl 1 1 1 /dev/null > /dev/null 2>&1; done
     LOG=logs/${NAME}_${K}_c${CACHE}_conc${CONC}.log
     bench $D 1 $N $CONC $RES "$TAG" > $LOG 2>&1
     line_summary $LOG

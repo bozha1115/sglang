@@ -20,6 +20,8 @@
 | `BUILD_MOONCAKE.md` | Detailed Mooncake ROCm/HIP build, rebuild, and troubleshooting guide (ZH) |
 | `run_pd_full.sh` | Unattended runner for 2-node 1P1D full suite (Pre-flight check + Needle + Matrix + High-Conc + Scenarios 1–3; supports `SUFFIX`) |
 | `launch_server_pro.sh` | Launch DeepSeek-V4-Pro-0813; see the [Pro guide](dsv4-pro-0813-evaluation-guide.md) |
+| `setup/opt_scripts/server_dsv41flash_tp4_cp_megamoe.sh` | Prefill validation: one TP4 instance with prefill CP + decode attention TP + MegaMoE TP (section 10) |
+| `../evaluation-megatp/` | Separate newer AITER / FlyDSL venv setup and Flash / Pro MegaMoE launchers; see its [README](../evaluation-megatp/README.md) |
 
 All commands below run from `sglang/evaluation` unless noted otherwise.
 
@@ -73,9 +75,11 @@ docker run -it --name dsv4-flash-mi325x-2 --ipc=host --network=host --privileged
 | sgl-kernel | built from `/opt/sglang` | system site-packages |
 | fast-hadamard-transform | `https://github.com/jeffdaily/fast-hadamard-transform` @ `46efb7d7` | `/opt/fast-hadamard-transform` |
 | Others | flydsl 0.4.0, transformers 5.12.1, xgrammar 0.2.1, deepseek-recipe 0.2.0 | system site-packages |
-| Other launchers | `setup/opt_scripts/` (TP4, V4-Flash, V4-Pro, sweep) | `/opt/scripts` |
+| Other launchers | `setup/opt_scripts/` (TP4, V4-Flash, V4-Pro, sweep, prefill validation) | `/opt/scripts` |
+| FlyDSL 0.5.3 (section 10 only) | PyPI `flydsl==0.5.3`, `pip install --target`; only the section 10 launcher puts it on `PYTHONPATH` | `/opt/flydsl053` |
+| MegaMoE TP kernels (section 10 only) | `https://github.com/luocheng25/aiter` @ `30f5a30c5` (M25); Python sources only, not built or installed | `/opt/aiter-megatp-m25` |
 
-Options (set before the command): `SGLANG_COMMIT`, `AITER_COMMIT`, `APPLY_PATCHES=0` (skip `sglang-0001` / `aiter-0001`), `MAX_JOBS` (default 64). The script can be re-run; finished steps are skipped. Behind a proxy, export `http_proxy` / `https_proxy` first. If huggingface.co is not reachable, export `HF_ENDPOINT=https://hf-mirror.com`.
+Options (set before the command): `SGLANG_COMMIT`, `AITER_COMMIT`, `SGLANG_REPO`, `APPLY_PATCHES=0` (skip `sglang-0001` / `aiter-0001`), `WITH_MEGATP=0` (skip the section 10 dependencies in `/opt/flydsl053` and `/opt/aiter-megatp-m25`; also set it when running `verify_env.sh`), `MEGATP_AITER_SRC`, `MEGATP_AITER_REPO`, `MEGATP_AITER_COMMIT`, `FLYDSL053_VERSION`, `MAX_JOBS` (default 64). Reuse the version/path overrides in the verification shell. Pro uses `/opt/sglang` with the commit specified in the [Pro guide](dsv4-pro-0813-evaluation-guide.md), not an additional `/opt/sglang-dev` worktree. The independent `evaluation-megatp/setup_aiter_megatp.sh` keeps its newer AITER in `/opt/aiter-megatp` and FlyDSL in `/opt/venv-megatp`; these are not overwritten by this setup. The script can be re-run; finished steps are skipped. Behind a proxy, export `http_proxy` / `https_proxy` first. If huggingface.co is not reachable, export `HF_ENDPOINT=https://hf-mirror.com`.
 
 Disable NUMA balancing on the host before benchmarking:
 
@@ -318,6 +322,67 @@ setsid nohup env SUFFIX=_8nic bash ./run_pd_full.sh </dev/null >> logs/pd_full_b
 
 > **Note on `correctness_check.py` in PD mode**: `sglang-router` returns `input_token_logprobs` on `/generate` but currently returns an empty list `[]` for `input_top_logprobs`, causing `correctness_check.py`'s rescore step to raise `IndexError`. The 48 generated outputs are still saved to `results/correctness_<tag>_gen.json`, and `severe` tokens (`p < 1%`) can be verified directly from `input_token_logprobs`.
 
-### 10. Evaluation result reference
+### 10. Prefill validation: TP4 + prefill CP + MegaMoE TP
+
+This section validates prefill performance of a different 8-GPU deployment: two TP4 instances (GPU 0–3 / 4–7, one NUMA node each) behind a router. Each instance:
+
+| Phase | Parallelism |
+| --- | --- |
+| Prefill | Context parallel (`--enable-prefill-cp --attn-cp-size 4 --cp-strategy interleave`): every rank prefills 1/4 of the new tokens with all 64 heads; KV is all-gathered and every rank keeps the whole KV |
+| Decode | Attention TP over heads (`--enable-cp-decode-attn-tp`): every rank holds the whole batch and computes 16 heads |
+| MoE | MegaMoE TP (`--moe-a2a-backend megamoe`, `SGLANG_GFX942_MEGA_MOE=tp`): every rank holds all 384 experts at I/4; input all-gather and output reduce-scatter inside the kernel for prefill, a second `ar` instance for decode |
+| Prefill rows | `--enable-decoder-swa-bounded-replay`: SGLang enables decoder SWA bounded replay by default only without prefill CP, so with CP it must be passed explicitly. Prefill then computes only the rows the later layers need (prompt-logprob requests still compute every row); not numerically equivalent to full prefill |
+
+Plus this branch's gfx942 switches (block-32 FP8 GEMM configs, BF16 weight cache, wo_a W8A16, sparse-attention head groups) and `--mem-fraction-static 0.89`.
+
+**Sources.** The SGLang MegaMoE integration (`python/sglang/srt/layers/moe/mega_moe_gfx942.py` and its hooks) is merged from `https://github.com/luocheng25/sglang` branch `deepseek_v4.1_mi325` at `2437c456f9`. The kernels are used as is from `https://github.com/luocheng25/aiter` branch `luocheng/mega-tp-v41-tp4` at `30f5a30c5` (M25), imported next to the installed AITER (`/opt/aiter` is unchanged). They need FlyDSL 0.5.3 in the server process; the rest of this guide keeps FlyDSL 0.4.0, so 0.5.3 is installed separately in `/opt/flydsl053`.
+
+**Setup.** The launcher is available on the merged `dsv41-flash-gfx942` branch. It needs SGLang from this branch, rather than the older default `/opt/sglang` commit installed in section 2. From the checkout created there, pin the current merged revision and retain the same override for verification (the `sglang-0001` fix is already present):
+
+```bash
+cd /root/workspace/sglang/evaluation
+export SGLANG_REPO=https://github.com/bozha1115/sglang.git
+export SGLANG_COMMIT="$(git rev-parse HEAD)"
+bash setup/setup_env.sh 2>&1 | tee setup_env.log
+source /opt/dsv4/env.sh
+bash setup/verify_env.sh          # includes the FlyDSL 0.5.3 / M25 checks
+```
+
+The isolated M25 tree at `/opt/aiter-megatp-m25` is separate from the newer `/opt/aiter-megatp` + `/opt/venv-megatp` used by `evaluation-megatp/`. To use those newer Flash / Pro launchers instead, follow [their setup guide](../evaluation-megatp/README.md); do not repoint this M25 setup at their AITER tree.
+
+**Launch.** One instance per 4 GPUs; the first start traces every MegaMoE kernel size at load (a few minutes):
+
+```bash
+mkdir -p logs
+setsid nohup bash /opt/scripts/server_dsv41flash_tp4_cp_megamoe.sh </dev/null > logs/server_c0.log 2>&1 &  # GPU 0-3, :30001
+setsid nohup env DEVS=4,5,6,7 NUMA=1 PORT=30002 bash /opt/scripts/server_dsv41flash_tp4_cp_megamoe.sh </dev/null > logs/server_c1.log 2>&1 &  # GPU 4-7, :30002
+until curl -sf -m 5 http://127.0.0.1:30001/health >/dev/null && curl -sf -m 5 http://127.0.0.1:30002/health >/dev/null; do sleep 10; done
+```
+
+`bash /opt/scripts/server_dsv41flash_tp4_cp_megamoe.sh --help` lists the settings. **Bounded replay is on by default (`BOUNDED_REPLAY=1`); rollback is `BOUNDED_REPLAY=0`**, which drops `--enable-decoder-swa-bounded-replay` for full prefill. `OPT=0` turns this branch's kernel switches off independently; it does not disable bounded replay. Set `MEGATP_AITER_SRC=...` on the launcher too if setup used a nondefault M25 path. If the container has no `numactl`, add `SGLANG_NUMA_BIND_V2=0`. Then start a router on port 30000 with round-robin policy over `http://127.0.0.1:30001` and `http://127.0.0.1:30002`, for example the `sgl-router` binary built from `sgl-router/` (`--policy round_robin --disable-circuit-breaker --retry-max-attempts 1`).
+
+**Benchmark.** Run the accuracy checks of section 5 against each instance (`URL=http://127.0.0.1:30001`, `:30002`). The benchmark scripts of sections 6–7 support two instances: with `WORKER_PORTS="30001 30002"`, cache flushes, shared-prefix warm-up and pure-decode warm-up go to every instance, while measured requests go through the router at `$PORT`. A router without `/health` needs `HEALTH_PATH=/v1/models`. When comparing with instances that run `--attn-dp-size N`, also set `WARM_REPEAT=N` so the shared prefix reaches every DP rank's radix cache. Example (the subset used for validation):
+
+```bash
+export PORT=30000 WORKER_PORTS="30001 30002" HEALTH_PATH=/v1/models
+ISLS="32768 65536 131072" OSLS="1024" CACHES="0 0.6 0.9" ./run_matrix.sh 64 results/c2x4_matrix.jsonl
+ISLS="32768" OSLS="1024" CONCS="16 32 64" ./run_conc_sweep.sh results/c2x4_conc.jsonl
+cd pd_split && mkdir -p logs results
+ISLS="32768 65536 131072" CACHES="0 0.9" CONCS="4 16" ./run_pure_prefill.sh results/c2x4_prefill_scen1.jsonl
+ISLS=65536 CACHES=0.85 CONCS="4 8 16 32" ./run_pure_prefill.sh results/c2x4_prefill_scen2.jsonl
+ISLS=20480 CACHES=0.9 CONCS="4 8 16 32" ./run_pure_prefill.sh results/c2x4_prefill_scen3.jsonl
+METHOD=warm ISLS=32768 OSLS=1024 CONCS="8 32" ./run_pure_decode.sh results/c2x4_decode_scen1.jsonl
+```
+
+**Notes.**
+
+- KV: decode attention TP keeps the whole KV on every rank, so one instance holds about 43M tokens at `--mem-fraction-static 0.89`. Two instances keep separate radix caches; route by prefix if requests share prefixes.
+- FlyDSL 0.5.3 traces its kernels into `FLYDSL_RUNTIME_CACHE_DIR` (default `~/.cache/flydsl053`) and also writes `aiter/jit/flydsl_aot/` under `/opt/aiter`.
+- First results, one 4-GPU instance against this branch's TP4 + `--attn-dp-size 4` (+ `--enable-dp-lm-head`, bounded replay on by default there) with the same switches, GPU halves swapped over two runs:
+  - pure prefill 32K, output 1, cache 0, concurrency 4 / 8: 46.7K / 50.7K -> 74.2K / 74.1K tok/s (+59% / +46%), TTFT 2.78 / 4.83 s -> 1.71 / 3.20 s; without `--enable-decoder-swa-bounded-replay` this deployment gives 48.1K / 48.0K tok/s;
+  - warm pure decode 32K/1K, concurrency 4 / 8 (measured without bounded replay): TPOT 11.15 / 12.26 ms -> 7.45 / 9.02 ms (−33% / −26%);
+  - greedy re-check 19.0–20.0 mismatches per 1K tokens with 0 severe (with and without bounded replay), needle 9/9.
+
+### 11. Evaluation result reference
 
 Please refer to [dsv4.1-flash-mi325x-performance-1209.md](dsv4.1-flash-mi325x-performance-1209.md).

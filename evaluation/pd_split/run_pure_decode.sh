@@ -59,7 +59,8 @@ for ISL in $ISLS; do
     echo "== [$(date +%T)] $TAG n=$N"
     if [ $METHOD = warm ]; then
       flush
-      bench $D $WARM_OSL $N $CONC /dev/null > logs/${NAME}_prefill_${K}_out${OSL}_conc${CONC}.log 2>&1
+      # 多实例时每个实例都预填全部 N 条（router 轮询，正式压测时同一条 prompt 可能落到任一实例）
+      each_worker bench $D $WARM_OSL $N $CONC /dev/null > logs/${NAME}_prefill_${K}_out${OSL}_conc${CONC}.log 2>&1
     fi
     LOG=logs/${NAME}_${K}_out${OSL}_conc${CONC}.log
     bench $D $OSL $N $CONC $RES "$TAG" > $LOG 2>&1
