@@ -249,6 +249,7 @@ This section validates prefill performance of a different 8-GPU deployment: two 
 | Prefill | Context parallel (`--enable-prefill-cp --attn-cp-size 4 --cp-strategy interleave`): every rank prefills 1/4 of the new tokens with all 64 heads; KV is all-gathered and every rank keeps the whole KV |
 | Decode | Attention TP over heads (`--enable-cp-decode-attn-tp`): every rank holds the whole batch and computes 16 heads |
 | MoE | MegaMoE TP (`--moe-a2a-backend megamoe`, `SGLANG_GFX942_MEGA_MOE=tp`): every rank holds all 384 experts at I/4; input all-gather and output reduce-scatter inside the kernel for prefill, a second `ar` instance for decode |
+| Prefill rows | `--enable-decoder-swa-bounded-replay`: SGLang enables decoder SWA bounded replay by default only without prefill CP, so with CP it must be passed explicitly. Prefill then computes only the rows the later layers need (prompt-logprob requests still compute every row); not numerically equivalent to full prefill |
 
 Plus this branch's gfx942 switches (block-32 FP8 GEMM configs, BF16 weight cache, wo_a W8A16, sparse-attention head groups) and `--mem-fraction-static 0.89`.
 
@@ -275,7 +276,7 @@ DEVS=4,5,6,7 NUMA=1 PORT=30002 bash /opt/scripts/server_dsv41flash_tp4_cp_megamo
 until curl -sf -m 5 http://127.0.0.1:30001/health >/dev/null && curl -sf -m 5 http://127.0.0.1:30002/health >/dev/null; do sleep 10; done
 ```
 
-`bash /opt/scripts/server_dsv41flash_tp4_cp_megamoe.sh --help` lists the settings; `OPT=0` turns this branch's switches off. If the container has no `numactl`, add `SGLANG_NUMA_BIND_V2=0`. Then start a router on port 30000 with round-robin policy over `http://127.0.0.1:30001` and `http://127.0.0.1:30002`, for example the `sgl-router` binary built from `sgl-router/` (`--policy round_robin --disable-circuit-breaker --retry-max-attempts 1`).
+`bash /opt/scripts/server_dsv41flash_tp4_cp_megamoe.sh --help` lists the settings; `OPT=0` turns this branch's switches off, `BOUNDED_REPLAY=0` drops `--enable-decoder-swa-bounded-replay`. If the container has no `numactl`, add `SGLANG_NUMA_BIND_V2=0`. Then start a router on port 30000 with round-robin policy over `http://127.0.0.1:30001` and `http://127.0.0.1:30002`, for example the `sgl-router` binary built from `sgl-router/` (`--policy round_robin --disable-circuit-breaker --retry-max-attempts 1`).
 
 **Benchmark.** Run the accuracy checks of section 5 against each instance (`URL=http://127.0.0.1:30001`, `:30002`). The benchmark scripts of sections 6–7 support two instances: with `WORKER_PORTS="30001 30002"`, cache flushes, shared-prefix warm-up and pure-decode warm-up go to every instance, while measured requests go through the router at `$PORT`. A router without `/health` needs `HEALTH_PATH=/v1/models`. When comparing with instances that run `--attn-dp-size N`, also set `WARM_REPEAT=N` so the shared prefix reaches every DP rank's radix cache. Example (the subset used for validation):
 
@@ -294,4 +295,7 @@ METHOD=warm ISLS=32768 OSLS=1024 CONCS="8 32" ./run_pure_decode.sh results/c2x4_
 
 - KV: decode attention TP keeps the whole KV on every rank, so one instance holds about 43M tokens at `--mem-fraction-static 0.89`. Two instances keep separate radix caches; route by prefix if requests share prefixes.
 - FlyDSL 0.5.3 traces its kernels into `FLYDSL_RUNTIME_CACHE_DIR` (default `~/.cache/flydsl053`) and also writes `aiter/jit/flydsl_aot/` under `/opt/aiter`.
-- First results (one 4-GPU instance against this branch's TP4 + `--attn-dp-size 4` with the same switches, warm pure decode 32K/1K, pure prefill 32K cache 0): decode TPOT −33% / −26% at concurrency 4 / 8; prefill throughput +3% / −5% at concurrency 4 / 8; greedy re-check 19.0–20.0 mismatches per 1K tokens with 0 severe, needle 9/9. See the commit messages of this branch for the test conditions.
+- First results, one 4-GPU instance against this branch's TP4 + `--attn-dp-size 4` (+ `--enable-dp-lm-head`, bounded replay on by default there) with the same switches, GPU halves swapped over two runs:
+  - pure prefill 32K, output 1, cache 0, concurrency 4 / 8: 46.7K / 50.7K -> 74.2K / 74.1K tok/s (+59% / +46%), TTFT 2.78 / 4.83 s -> 1.71 / 3.20 s; without `--enable-decoder-swa-bounded-replay` this deployment gives 48.1K / 48.0K tok/s;
+  - warm pure decode 32K/1K, concurrency 4 / 8 (measured without bounded replay): TPOT 11.15 / 12.26 ms -> 7.45 / 9.02 ms (−33% / −26%);
+  - greedy re-check 19.0–20.0 mismatches per 1K tokens with 0 severe (with and without bounded replay), needle 9/9.

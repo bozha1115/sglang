@@ -11,7 +11,7 @@ Usage: [VAR=value ...] bash /opt/scripts/server_dsv41flash_tp4_cp_megamoe.sh [ex
 
 Defaults: PORT=30001 DEVS=0,1,2,3 NUMA=0 MEMFRAC=0.89 MAXRUN=136
   CHUNKED_PREFILL_SIZE=16384 MAX_PREFILL_TOKENS=16384 RADIX=on GRAPH=decode_only
-  MODEL=/models/DeepSeek-V4.1-Flash OPT=1
+  MODEL=/models/DeepSeek-V4.1-Flash OPT=1 BOUNDED_REPLAY=1
   MEGATP_AITER_SRC=/opt/aiter-megatp FLYDSL053=/opt/flydsl053   (installed by setup_env.sh)
 
 Deployment:
@@ -23,6 +23,10 @@ Deployment:
            Needs FlyDSL 0.5.3, put first on PYTHONPATH from FLYDSL053 (the default environment keeps 0.4.0).
   OPT=1    this branch's gfx942 switches: block-32 FP8 GEMM configs, BF16 weight cache, wo_a W8A16,
            sparse-attention head groups (OPT=0 leaves them at their defaults).
+  BOUNDED_REPLAY=1  --enable-decoder-swa-bounded-replay. SGLang turns decoder SWA bounded replay on by
+           default only without prefill CP; with CP it must be passed explicitly. It prefills only the rows the
+           later layers need (prompt-logprob requests still compute every row), so it is not numerically
+           equivalent to full prefill. 32K prefill throughput per instance: 74K tok/s with it, 48K without.
   A second instance: DEVS=4,5,6,7 NUMA=1 PORT=30002 (DIST_PORT defaults to PORT + 1233).
 
 GRAPH: decode_only (validated) | off.   RADIX: on | off.
@@ -48,6 +52,7 @@ MAX_PREFILL_TOKENS="${MAX_PREFILL_TOKENS:-16384}"
 RADIX="${RADIX:-on}"
 GRAPH="${GRAPH:-decode_only}"
 OPT="${OPT:-1}"
+BOUNDED_REPLAY="${BOUNDED_REPLAY:-1}"
 MEGATP_AITER_SRC="${MEGATP_AITER_SRC:-/opt/aiter-megatp}"
 FLYDSL053="${FLYDSL053:-/opt/flydsl053}"
 SGLANG_ROOT="${SGLANG_ROOT:-/opt/sglang}"
@@ -56,6 +61,7 @@ PYTHON_BIN="${PYTHON_BIN:-$(command -v python3)}"
 SGLANG_LAUNCHER_DRY_RUN="${SGLANG_LAUNCHER_DRY_RUN:-0}"
 EXTRA_ARGS="${EXTRA_ARGS:-}"
 [[ "$OPT" == 0 || "$OPT" == 1 ]] || die "OPT must be 0 or 1"
+[[ "$BOUNDED_REPLAY" == 0 || "$BOUNDED_REPLAY" == 1 ]] || die "BOUNDED_REPLAY must be 0 or 1"
 
 if [[ "$SGLANG_LAUNCHER_DRY_RUN" != 1 ]]; then
   [[ -f "$MODEL/config.json" ]] || die "missing model: $MODEL"
@@ -126,11 +132,13 @@ esac
 RADIX_ARGS=()
 case "$RADIX" in off) RADIX_ARGS=(--disable-radix-cache) ;; on) ;; *) die "RADIX must be on or off" ;; esac
 read -r -a EXTRA_ARGV <<< "$EXTRA_ARGS"
+REPLAY_ARGS=()
+[[ "$BOUNDED_REPLAY" == 1 ]] && REPLAY_ARGS=(--enable-decoder-swa-bounded-replay)
 
 CMD=("$PYTHON_BIN" -m sglang.launch_server
   --model-path "$MODEL" --trust-remote-code --tp 4 --ep-size 1
   "${GRAPH_ARGS[@]}" "${RADIX_ARGS[@]}"
-  --enable-prefill-cp --attn-cp-size 4 --cp-strategy interleave --enable-cp-decode-attn-tp
+  --enable-prefill-cp --attn-cp-size 4 --cp-strategy interleave --enable-cp-decode-attn-tp "${REPLAY_ARGS[@]}"
   --moe-a2a-backend megamoe
   --json-model-override-args '{"language_model_only": true}'
   --max-running-requests "$MAXRUN" --chunked-prefill-size "$CHUNKED_PREFILL_SIZE" --max-prefill-tokens "$MAX_PREFILL_TOKENS"
@@ -144,6 +152,6 @@ if [[ "$SGLANG_LAUNCHER_DRY_RUN" == 1 ]]; then
   env | grep -E '^(SGLANG_|AITER_|HIP_VISIBLE|PYTHONPATH|FLYDSL_)' | sort
   exit 0
 fi
-printf '[dsv41-tp4-cp-megamoe] model=%s devices=%s port=%s memfrac=%s opt=%s megatp=%s\n' \
-  "$MODEL" "$DEVS" "$PORT" "$MEMFRAC" "$OPT" "$MEGATP_AITER_SRC"
+printf '[dsv41-tp4-cp-megamoe] model=%s devices=%s port=%s memfrac=%s opt=%s bounded_replay=%s megatp=%s\n' \
+  "$MODEL" "$DEVS" "$PORT" "$MEMFRAC" "$OPT" "$BOUNDED_REPLAY" "$MEGATP_AITER_SRC"
 exec "${CMD[@]}"
