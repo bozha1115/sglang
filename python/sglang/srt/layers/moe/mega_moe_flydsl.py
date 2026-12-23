@@ -268,7 +268,9 @@ def forward_mega_moe(
     from sglang.srt.layers.moe import mega_moe_gfx942
 
     if mega_moe_gfx942.enabled():
-        return mega_moe_gfx942.forward(moe, hidden_states, forward_batch)
+        return mega_moe_gfx942.forward(
+            moe, hidden_states, forward_batch, input_ids=input_ids_global
+        )
     num_tokens = hidden_states.shape[0]
     overlap = _should_overlap_shared_and_routed(moe, num_tokens)
     if overlap:

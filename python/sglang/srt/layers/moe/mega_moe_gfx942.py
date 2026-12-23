@@ -312,7 +312,7 @@ def _release(*params) -> None:
 
 def _shared_slices(moe, rank: int, world: int):
     """This rank's 1/W of the replicated shared expert for the TP layer: FP8 ``shared_w1`` [2I/W, H] (gate rows, then
-    up rows), ``shared_w2`` [H, I/W] and their 32x32 E8M0 block scales (the checkpoint's)."""
+    up rows), ``shared_w2`` [H, I/W] and their E8M0 block scales (the checkpoint's 32x32 or 128x128 blocks)."""
     mlp = moe.shared_experts
     gate_up, down = mlp.gate_up_proj, mlp.down_proj
     w1, w2 = gate_up.weight.data, down.weight.data
@@ -329,7 +329,18 @@ def _shared_slices(moe, rank: int, world: int):
         raise ValueError(
             f"MegaMoE gfx942 tp: shared intermediate {inter} does not split into 32-row blocks / {world}"
         )
-    part, blk = inter // world, (inter // world) // 32
+    # Shared-expert block size from the checkpoint: 32 (Flash) or 128 (Pro), the same along rows and columns.
+    block = n2 // s1.shape[0]
+    if (
+        block * s1.shape[0] != n2
+        or (inter // world) % block
+        or w2.shape[1] != block * s2.shape[1]
+    ):
+        raise ValueError(
+            f"MegaMoE gfx942 tp: shared-expert scales {tuple(s1.shape)} / {tuple(s2.shape)} do not tile "
+            f"gate_up {tuple(w1.shape)} / down {tuple(w2.shape)} into square blocks that split / {world}"
+        )
+    part, blk = inter // world, (inter // world) // block
     rows = torch.cat(
         [
             w1[rank * part : (rank + 1) * part],
@@ -339,7 +350,7 @@ def _shared_slices(moe, rank: int, world: int):
     srows = torch.cat(
         [
             s1[rank * blk : (rank + 1) * blk],
-            s1[inter // 32 + rank * blk : inter // 32 + (rank + 1) * blk],
+            s1[inter // block + rank * blk : inter // block + (rank + 1) * blk],
         ]
     )
     cols = w2[:, rank * part : (rank + 1) * part]
@@ -677,7 +688,9 @@ def forward(
     moe: DeepseekV2MoE,
     hidden_states: torch.Tensor,
     forward_batch: Optional[ForwardBatch] = None,
+    input_ids: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
+    """``input_ids`` [T], one per row of ``hidden_states``: required by hash-routed layers (DeepSeek-V4-Pro)."""
     group = _tp_group()
     rank, world = group.rank_in_group, group.world_size
     total, hidden = hidden_states.shape
@@ -685,7 +698,9 @@ def forward(
     ar = getattr(moe.experts, "_gfx942_mega_tp_ar", None)
     if split and ar is not None and 0 < total <= _AR_LOCAL_TOKENS * world:
         # Every rank passes the same rows and routing and gets the whole output, the same on every rank.
-        route, wts = _tp_routes(moe, hidden_states, forward_batch, total, 0)
+        route, wts = _tp_routes(
+            moe, hidden_states, forward_batch, total, 0, input_ids=input_ids
+        )
         return _run_tp(ar, hidden_states, route, wts, total)
     tp = mode() == "tp"
     if split:
@@ -693,13 +708,15 @@ def forward(
         per = _bucket_rows(per) if tp else per
         start = min(rank * per, total)
         x = hidden_states[start : min(start + per, total)]
+        if input_ids is not None:
+            input_ids = input_ids[start : min(start + per, total)]
     else:
         per, start, x = (_bucket_rows(total) if tp else total), 0, hidden_states
     if tp:
-        route, wts = _tp_routes(moe, x, forward_batch, per, start)
+        route, wts = _tp_routes(moe, x, forward_batch, per, start, input_ids=input_ids)
         y = _run_tp(moe.experts._gfx942_mega_tp, x, route, wts, per)
     else:
-        ids, weights = _ep_routes(moe, x, forward_batch, start)
+        ids, weights = _ep_routes(moe, x, forward_batch, start, input_ids=input_ids)
         y = _forward_ep(moe, x, ids, weights, per)
     if not split:
         return y if per == total else y[:total]
@@ -805,15 +822,21 @@ def _build_routes(
     return route, wts
 
 
-def _gate_topk(moe, x, forward_batch):
+def _gate_topk(moe, x, forward_batch, input_ids=None):
     """(topk ids, topk weights, routed scale, real_t, real_i) of these rows: the gate (the split-K decode router where
     it serves, as the base MoE path) and the top-K, then where the real tokens end (_build_routes)."""
     from sglang.srt.models.deepseek_common.amd import deepseek_v2_hip_moe as hip_moe
 
     logits, partials = hip_moe.forward_gate(moe, x, None, fused_gate=True)
-    out = moe.topk(
-        x, logits, **({} if partials is None else {"router_logits_partials": partials})
-    )
+    kwargs = {} if partials is None else {"router_logits_partials": partials}
+    if moe.is_hash:
+        if input_ids is None or input_ids.shape[0] != x.shape[0]:
+            raise ValueError(
+                f"MegaMoE gfx942: hash-routed layer needs one input id per row, got "
+                f"{None if input_ids is None else tuple(input_ids.shape)} for {tuple(x.shape)}"
+            )
+        kwargs["input_ids"] = input_ids
+    out = moe.topk(x, logits, **kwargs)
     scale = (
         1.0 if moe.routed_scaling_factor_fused_in_topk else moe.routed_scaling_factor
     )
@@ -831,20 +854,22 @@ def _gate_topk(moe, x, forward_batch):
     return out.topk_ids, out.topk_weights, scale, real_t, real_i
 
 
-def _tp_routes(moe, x, forward_batch, per: int, start: int):
+def _tp_routes(moe, x, forward_batch, per: int, start: int, input_ids=None):
     """The TP layer's routing of these rows (padded to per): _gate_topk, then _build_routes; three launches at
     decode."""
     if x.shape[0] == 0:
         ids = x.new_empty((0, moe.top_k), dtype=torch.int32)
         weights = x.new_empty((0, moe.top_k), dtype=torch.float32)
         return _build_routes(ids, weights, per, moe.experts.num_experts)
-    ids, weights, scale, real_t, real_i = _gate_topk(moe, x, forward_batch)
+    ids, weights, scale, real_t, real_i = _gate_topk(
+        moe, x, forward_batch, input_ids=input_ids
+    )
     return _build_routes(
         ids, weights, per, moe.experts.num_experts, scale, real_t, real_i, start
     )
 
 
-def _ep_routes(moe, x, forward_batch, start: int):
+def _ep_routes(moe, x, forward_batch, start: int, input_ids=None):
     """The EP layer's routing of these rows (ids int32 / weights f32 [n, K], padding rows' ids -1): as _tp_routes
     without the shared column (EP runs the shared expert beside the layer)."""
     n, k = x.shape[0], moe.top_k
@@ -852,7 +877,9 @@ def _ep_routes(moe, x, forward_batch, start: int):
         return x.new_empty((0, k), dtype=torch.int32), x.new_empty(
             (0, k), dtype=torch.float32
         )
-    ids, weights, scale, real_t, real_i = _gate_topk(moe, x, forward_batch)
+    ids, weights, scale, real_t, real_i = _gate_topk(
+        moe, x, forward_batch, input_ids=input_ids
+    )
     return _build_routes(
         ids, weights, n, -1, scale, real_t, real_i, start, shared=False
     )
