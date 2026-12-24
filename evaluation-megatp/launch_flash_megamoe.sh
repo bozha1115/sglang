@@ -8,7 +8,8 @@
 #                           MegaMoE runs "ag_rs". Meant for a decode-only service; MEMFRAC 0.80 (0.89 runs out of
 #                           memory on 32K prompts: attention takes the whole 16K chunk on every GPU).
 # Both: MoE = aiter MegaMoeTPGfx942 (--moe-a2a-backend megamoe, every GPU all 384 experts at I/4, shared expert inside),
-# decoder SWA bounded replay on, block-32 FP8 GEMM + BF16 cache + head groups + wo_a W8A16 (this branch's switches).
+# decoder SWA bounded replay on, block-32 FP8 GEMM + BF16 cache + head groups + wo_a W8A16 (this branch's switches),
+# and the prefill-CP switches of 0ab48b765a (fused combine, MLA share, early embed, ... see below).
 # Validation: megamoe-flash-1221.md. Not validated yet: PD disaggregation between a ROLE=prefill and a ROLE=decode
 # service (extra sglang args such as --disaggregation-mode pass through), DSpark, Pro.
 #
@@ -108,6 +109,17 @@ export SGLANG_DSV41_DSPARK_SPEC_MOE_CONTEXT=0 SGLANG_DSV41_DSPARK_DRAFT_INT4=0 S
 export SGLANG_OPT_HIP_BLOCK32_FP8_GEMM=1 SGLANG_OPT_HIP_BLOCK_FP8_BF16=1 SGLANG_OPT_HIP_WO_A_W8A16=1
 export SGLANG_GFX942_HIP_SPARSE_PREFILL_HEAD_GROUPS=1 SGLANG_GFX942_HIP_SPARSE_SPLITK_HEAD_GROUPS=1
 export SGLANG_GFX942_HIP_SPARSE_HG_ONE_LAUNCH=1
+
+# ---- prefill-CP switches (fused attention combine, shared MLA KV gather, early embedding, engram reduce-scatter,
+# host-built tail layout, last-row logits, one-launch indexer query quant, one RoPE table for all layers) ------------
+# Same numerics as without them (bit-exact or BF16 last-bit differences); the CP ones are inert for ROLE=decode, where
+# the shared RoPE table still frees memory for KV. FUSED_COMPRESS is a different (non-CP TP path) compressor order,
+# so it can be turned off on its own: SGLANG_DSV41_HIP_PREFILL_CP_FUSED_COMPRESS=0.
+export SGLANG_GFX942_HIP_SPARSE_PREFILL_FUSED_COMBINE=1 SGLANG_GFX942_HIP_SPARSE_MLA_SHARE=1
+export SGLANG_DSV41_HIP_PREFILL_CP_EARLY_EMBED=1 SGLANG_GFX942_ENGRAM_CP_RS=1
+export SGLANG_DSV41_HIP_PREFILL_CP_HOST_TAIL=1 SGLANG_DSV41_HIP_PREFILL_CP_LAST_ROWS=1
+export SGLANG_GFX942_FP8_MQA_EXACT_Q=1 SGLANG_GFX942_ROPE_CACHE_SHARE=1
+export SGLANG_DSV41_HIP_PREFILL_CP_FUSED_COMPRESS="${SGLANG_DSV41_HIP_PREFILL_CP_FUSED_COMPRESS:-1}"
 
 # ---- MegaMoE TP -----------------------------------------------------------------------------------------------------
 export SGLANG_AMD_USE_FLYDSL_MEGA_MOE=1 SGLANG_GFX942_MEGA_MOE=tp
