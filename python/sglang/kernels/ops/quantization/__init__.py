@@ -103,6 +103,7 @@ _TRITON_KERNELS = [
     ("fp8_kernel", "sglang_per_token_quant_fp8"),
     ("fp8_kernel", "static_quant_fp8"),
     ("fp8_kernel", "dequant_group_fp8_to_bf16"),
+    ("fp8_kernel", "group_fake_quant_ue8m0_to_bf16"),
     ("fp8_kernel", "per_tensor_quant_mla_fp8"),
     ("fp8_kernel", "per_token_group_quant_mla_deep_gemm_masked_fp8"),
     ("int8_kernel", "per_token_quant_int8"),

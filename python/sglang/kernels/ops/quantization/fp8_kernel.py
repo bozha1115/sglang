@@ -1240,3 +1240,55 @@ def dequant_group_fp8_to_bf16(x: torch.Tensor, scale: torch.Tensor) -> torch.Ten
             x, scale, out, m, k, scale.stride(0), 1024
         )
     return out
+
+
+@triton.jit
+def _group_fake_quant_ue8m0_kernel(
+    X,
+    Y,
+    num_groups,
+    eps,
+    fp8_min,
+    fp8_max,
+    GROUP_SIZE: tl.constexpr,
+    GROUPS_PER_PROG: tl.constexpr,
+    Q_DTYPE: tl.constexpr,
+):
+    # The scale and rounding steps must stay those of _per_token_group_quant_8bit_colmajor_multi
+    # (SCALE_UE8M0) and the store those of _dequant_group_fp8_kernel: callers rely on bit equality.
+    g = tl.program_id(0).to(tl.int64) * GROUPS_PER_PROG + tl.arange(0, GROUPS_PER_PROG)
+    mask = (g < num_groups)[:, None]
+    offs = g[:, None] * GROUP_SIZE + tl.arange(0, GROUP_SIZE)[None, :]
+    y = tl.load(X + offs, mask=mask, other=0.0).to(tl.float32)
+    y_s = tl.maximum(tl.max(tl.abs(y), axis=1), eps) / fp8_max
+    y_s = tl.exp2(tl.ceil(tl.log2(tl.abs(y_s))))
+    y_q = tl.clamp(y / y_s[:, None], fp8_min, fp8_max).to(Q_DTYPE)
+    tl.store(Y + offs, y_q.to(tl.float32) * y_s[:, None], mask=mask)
+
+
+def group_fake_quant_ue8m0_to_bf16(
+    x: torch.Tensor, group_size: int = 32, eps: float = 1e-10
+) -> torch.Tensor:
+    """BF16 ``x`` rounded to its per-token-group UE8M0 FP8 grid in one pass: bit-identical to
+    ``dequant_group_fp8_to_bf16(*sglang_per_token_group_quant_fp8(x, group_size, scale_ue8m0=True))``."""
+    assert x.dim() == 2 and x.is_contiguous() and x.shape[1] % group_size == 0
+    assert group_size == triton.next_power_of_2(group_size)
+    out = torch.empty_like(x, dtype=torch.bfloat16)
+    num_groups = x.numel() // group_size
+    if num_groups:
+        # Same groups-per-program split as the multi-group quant kernel.
+        gpp = 4096 // group_size if num_groups >= 4096 else 512 // group_size
+        _group_fake_quant_ue8m0_kernel[(triton.cdiv(num_groups, gpp),)](
+            x,
+            out,
+            num_groups,
+            eps,
+            fp8_min,
+            fp8_max,
+            GROUP_SIZE=group_size,
+            GROUPS_PER_PROG=gpp,
+            Q_DTYPE=tl.float8e4b8 if fp8_dtype == torch.float8_e4m3fnuz else tl.float8e4nv,
+            num_warps=4,
+            num_stages=1,
+        )
+    return out
