@@ -668,8 +668,8 @@ def _apply_wo_a_bf16_matmul(
     fp8_grid: bool = False,
     emit_fp8: bool = False,
 ) -> torch.Tensor | Mxfp8SwizzledInput | Fp8GridActivation | Mxfp8Activation:
-    # o [T, G, D] @ wo_a [G, R, D] -> [T, G, R]; the fast paths below are gated
-    # on the exact validated TP4 shapes and write token-major output directly.
+    # o [T, G, D] @ wo_a [G, R, D] -> [T, G, R]; the fast paths below write token-major output directly,
+    # gated on the exact validated TP4 shapes except the gfx942 prefill bmm.
     global _wo_a_aiter_batched_gemm_disabled
     # the gfx950 routes, like the CUDA ones, are V4.1's (fast_path); DSv4 keeps the
     # aiter batched GEMM / einsum below
@@ -694,15 +694,21 @@ def _apply_wo_a_bf16_matmul(
             return wo_a_bf16_gemv(o, wo_a)
         if _GFX942_WO_A_TRITON_VERIFY and is_target_verify and 2 <= o.shape[0] <= 8:
             return wo_a_bf16_small_batch(o, wo_a)
-    if gfx942_shape and _GFX942_WO_A_PREFILL_BMM and is_prefill and 4096 <= o.shape[0] <= 65536:
-        result = torch.empty(
-            (o.shape[0], wo_a.shape[0], wo_a.shape[1]), dtype=o.dtype, device=o.device
-        )
-        with torch.no_grad():
-            torch.bmm(
-                o.transpose(0, 1), wo_a.transpose(1, 2), out=result.transpose(0, 1)
-            )
-        return result
+    # Token-major output, so wo_b's flatten(1) needs no copy; any G (prefill CP keeps all 8). Bit-identical to the
+    # einsum and faster on MI325X at every size measured (G 2 / 8, T 64-16384).
+    if (
+        _GFX942_WO_A_PREFILL_BMM
+        and fast_path
+        and is_prefill
+        and 0 < o.shape[0] <= 65536
+        and o.dim() == 3
+        and o.shape[1] == wo_a.shape[0]
+        and o.shape[2] == wo_a.shape[2]
+        and o.dtype == wo_a.dtype == torch.bfloat16
+        and o.stride(2) == 1
+        and wo_a.is_contiguous()
+    ):
+        return _wo_a_bf16_bmm_token_major(o, wo_a)
     hip_decode_verify = (
         hip_fast_path
         and (
