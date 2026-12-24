@@ -110,12 +110,13 @@ export SGLANG_OPT_HIP_BLOCK32_FP8_GEMM=1 SGLANG_OPT_HIP_BLOCK_FP8_BF16=1 SGLANG_
 export SGLANG_GFX942_HIP_SPARSE_PREFILL_HEAD_GROUPS=1 SGLANG_GFX942_HIP_SPARSE_SPLITK_HEAD_GROUPS=1
 export SGLANG_GFX942_HIP_SPARSE_HG_ONE_LAUNCH=1
 
-# ---- prefill-CP switches (fused attention combine, shared MLA KV gather, early embedding, engram reduce-scatter,
+# ---- prefill-CP switches (fused attention combine, shared MLA KV gather + dim-split PV, early embedding, engram RS,
 # host-built tail layout, last-row logits, one-launch indexer query quant, one RoPE table for all layers) ------------
 # Same numerics as without them (bit-exact or BF16 last-bit differences); the CP ones are inert for ROLE=decode, where
 # the shared RoPE table still frees memory for KV. FUSED_COMPRESS is a different (non-CP TP path) compressor order,
 # so it can be turned off on its own: SGLANG_DSV41_HIP_PREFILL_CP_FUSED_COMPRESS=0.
 export SGLANG_GFX942_HIP_SPARSE_PREFILL_FUSED_COMBINE=1 SGLANG_GFX942_HIP_SPARSE_MLA_SHARE=1
+export SGLANG_GFX942_HIP_SPARSE_MLA_SHARE_DSPLIT=1
 export SGLANG_DSV41_HIP_PREFILL_CP_EARLY_EMBED=1 SGLANG_GFX942_ENGRAM_CP_RS=1
 export SGLANG_DSV41_HIP_PREFILL_CP_HOST_TAIL=1 SGLANG_DSV41_HIP_PREFILL_CP_LAST_ROWS=1
 export SGLANG_GFX942_FP8_MQA_EXACT_Q=1 SGLANG_GFX942_ROPE_CACHE_SHARE=1
