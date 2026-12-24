@@ -31,9 +31,9 @@ converted weights. ``SGLANG_GFX942_MEGA_TP_W2H_ONLY`` builds both instances ``w2
 layout: ~0.6 GB less per layer per rank, some tiers slower).
 
 FlyDSL traces each kernel specialization on its first use in a process; the TP layer has a few per batch-size tier
-and, on its H-splits (_PER_SIZE_ROWS), one per batch size. Those ag_rs batches are therefore padded to eight buckets
-an octave (_bucket_rows), and ``SGLANG_GFX942_MEGA_TP_WARMUP`` runs the first layer's ``prepare()`` over every tier
-and bucket at load time, the ar batches CUDA graph capture moves to the stream tier included
+(since aiter 558343fcf none per batch size: the ag_rs y kernel takes its offset at run time), and
+``SGLANG_GFX942_MEGA_TP_WARMUP`` runs the first layer's ``prepare()`` over every tier at load time, the ar batches
+CUDA graph capture moves to the stream tier included
 (``SGLANG_GFX942_MEGA_EP_WARMUP`` the EP layer over the same batch sizes). ``SGLANG_GFX942_MEGA_TP_STREAM_HSPLIT=0``
 turns the stream tier's H-split off.
 Both layers take their routing from the split-K router of the base MoE path and one Triton launch (_build_routes).
@@ -78,22 +78,12 @@ _EP_OWN = re.compile(r"kernels\.mega_moe_gfx942(\.[\w.]+)?")
 _DEFAULT_LOCAL_TOKENS = 8192
 # The ar instance's max_local_tokens (replicated rows / world): decode batches up to 4x this take it.
 _AR_LOCAL_TOKENS = 256
-# Rows per rank of the ag_rs batches whose kernels specialize per batch size (each new size a FlyDSL trace of
-# ~0.1-0.3 s on its first use; mytest/megatp_compile_sweep.py on aiter M25): the stream tier's H-split (TUNE
-# dp_stream_hsplit, M_r 256-864; a w2h_only layer's whole stream tier, 5-1120) and the prefill H-split (dp_hsplit from
-# M_r 1409; a w2h_only layer's from 1121), by how the layer is built. _bucket_rows pads them within their range.
-_PER_SIZE_ROWS = {
-    "stream_hsplit": ((256, 864), (1409, None)),
-    "no_stream_hsplit": ((1409, None),),
-    "w2h_only": ((5, 1120), (1121, None)),
-}
 
 _LOADED: dict = {}
 _EP_STATE: dict = {}
 _TP_AR_LOGGED = False
 _TP_WARMED = False
 _TP_TUNED = False
-_PER_SIZE: tuple = ()  # the built TP layer's _PER_SIZE_ROWS entry
 
 
 def mode() -> str:
@@ -434,13 +424,7 @@ def _build_tp(layer) -> None:
         getattr(layer, "w2_weight_scale", None),
     )
     _release(getattr(layer, "w2_weight_scale_inv", None))
-    global _TP_WARMED, _PER_SIZE
-    if w2h_only:
-        _PER_SIZE = _PER_SIZE_ROWS["w2h_only"]
-    elif getattr(layer._gfx942_mega_tp, "_stream_hsplits", lambda: False)():
-        _PER_SIZE = _PER_SIZE_ROWS["stream_hsplit"]
-    else:
-        _PER_SIZE = _PER_SIZE_ROWS["no_stream_hsplit"]
+    global _TP_WARMED
     if not _TP_WARMED and envs.SGLANG_GFX942_MEGA_TP_WARMUP.get():
         _TP_WARMED = True
         _warmup_tp(layer)
@@ -464,22 +448,10 @@ def _tune_overrides(tp) -> None:
             )
 
 
-def _bucket_rows(n: int, per_size=None) -> int:
-    """Rows per rank of a TP batch of n: in a range of ``per_size`` (default the built layer's _PER_SIZE), the next of
-    eight buckets an octave (padding < 12.5%; the padding rows route nowhere), at most the range's last row and
-    max_local_tokens; else n."""
-    for lo, hi in _PER_SIZE if per_size is None else per_size:
-        if lo <= n and (hi is None or n <= hi):
-            step = 1 << max(0, (n - 1).bit_length() - 4)
-            cap = _max_local_tokens() if hi is None else min(hi, _max_local_tokens())
-            return max(n, min(-(-n // step) * step, cap))
-    return n
-
-
-def _warmup_sizes(top: int, per_size=()) -> list:
-    """Batch sizes up to top that reach every tier of a layer: all up to 32, then ~8% apart, 2^k and 2^k + 1; with
-    ``per_size`` (the TP ag_rs layer's ranges) every bucket of those ranges, else (EP, the ar instance) every multiple of
-    256 from 1024 in place of the larger ones."""
+def _warmup_sizes(top: int, ag_rs: bool = False) -> list:
+    """Batch sizes up to top that reach every tier of a layer: all up to 32, then ~8% apart, 2^k and 2^k + 1; for
+    the TP ag_rs layer all of them, else (EP, the ar instance) every multiple of 256 from 1024 in place of the larger
+    ones."""
     sizes, m, k = set(range(1, 33)), 32.0, 32
     while m < top:
         m *= 1.08
@@ -488,11 +460,9 @@ def _warmup_sizes(top: int, per_size=()) -> list:
         sizes.update((k, k + 1))
         k *= 2
     sizes = {s for s in sizes if s <= top}
-    if not per_size:
-        return sorted({s for s in sizes if s < 1024} | set(range(1024, top + 1, 256)))
-    for lo, hi in per_size:
-        sizes.update(range(lo, min(top, hi or top) + 1))
-    return sorted({_bucket_rows(s, per_size) for s in sizes})
+    if ag_rs:
+        return sorted(sizes)
+    return sorted({s for s in sizes if s < 1024} | set(range(1024, top + 1, 256)))
 
 
 def _warmup_tp(layer) -> None:
@@ -515,7 +485,8 @@ def _warmup_tp(layer) -> None:
             local = sorted({-(-m // w) for m in sizes})
             n += len({m for t in local for m in range((t - 1) * w + 1, t * w + 1)})
         else:
-            local = _warmup_sizes(cfg.max_local_tokens, _PER_SIZE)
+            # Tiers only, not every batch size: see forward() on the pinned AITER.
+            local = _warmup_sizes(cfg.max_local_tokens, ag_rs=True)
             n += len(local)
         inst.prepare(local)
     torch.cuda.empty_cache()
@@ -703,15 +674,16 @@ def forward(
         )
         return _run_tp(ar, hidden_states, route, wts, total)
     tp = mode() == "tp"
+    # No padding to batch-size buckets: the pinned AITER (558343fcf, setup_aiter_megatp.sh) has no per-batch-size
+    # kernel; an AITER before it would compile a kernel (~0.1-0.3 s) on each new ag_rs batch size.
     if split:
         per = -(-total // world)
-        per = _bucket_rows(per) if tp else per
         start = min(rank * per, total)
         x = hidden_states[start : min(start + per, total)]
         if input_ids is not None:
             input_ids = input_ids[start : min(start + per, total)]
     else:
-        per, start, x = (_bucket_rows(total) if tp else total), 0, hidden_states
+        per, start, x = total, 0, hidden_states
     if tp:
         route, wts = _tp_routes(moe, x, forward_batch, per, start, input_ids=input_ids)
         y = _run_tp(moe.experts._gfx942_mega_tp, x, route, wts, per)
