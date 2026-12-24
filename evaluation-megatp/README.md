@@ -20,7 +20,7 @@ old AITER and are not edited here.
 
 | | Old (`evaluation/`) | New (this directory) |
 | --- | --- | --- |
-| AITER | AFDEAPAC/aiter `2f8175a13` + `aiter-0001` patch, in `/opt/aiter` | [bozha1115/aiter `dsv41-flash-gfx942-megatp`](https://github.com/bozha1115/aiter/tree/dsv41-flash-gfx942-megatp) `2020cbf729`, in `/opt/aiter-megatp` |
+| AITER | AFDEAPAC/aiter `2f8175a13` + `aiter-0001` patch, in `/opt/aiter` | [bozha1115/aiter `dsv41-flash-gfx942-megatp`](https://github.com/bozha1115/aiter/tree/dsv41-flash-gfx942-megatp) `558343fcf1`, in `/opt/aiter-megatp` |
 | FlyDSL | 0.4.0 (system site-packages) | 0.5.3, plus amd-mori 1.2.5 (venv `/opt/venv-megatp`, which also sees the system site-packages) |
 | SGLang, launch args, env vars | `/opt/sglang`, `evaluation/` launchers | the same, unchanged |
 
@@ -35,6 +35,15 @@ The new AITER branch is luocheng25/aiter `luocheng/mega-tp-v41-tp4` @ `30f5a30c5
 `2020cbf729` merges luocheng25/aiter `luocheng/mega-tp-w2h-v3` `bbcff111` on top of these (`a8386c5f13`): it
 moves the MegaMoE TP kernels (`aiter/ops/flydsl/*mega_moe_tp_gfx942*`) from M25 to the w2h-v3 family and touches no
 other file, so the A16WMIX / TP8 / attention-DP results of `aiter-megatp-vs-old-1219.md` stand.
+
+`558343fcf1` merges the four commits after `bbcff111` (luocheng25/aiter `luocheng/mega-tp-w2h-v3` `60d8b8bd`), again
+only in the MegaMoE TP files. Three are MI308X (80 CU) support, selected by CU count, so the MI300X / MI325X kernels
+are unchanged; `60d8b8bd` computes the ag_rs y kernel's landing offset at run time, so a batch size the warmup did not
+see no longer compiles a kernel on its first call. On MI325X (`launch_flash_megamoe.sh ROLE=prefill`, against
+`2020cbf729`): greedy outputs at concurrency 1 differ only where two runs of `2020cbf729` also differ (past 512 tokens
+of context), correctness 17.98 / 19.21 per 1K against 18.16 / 19.39 with severe 0, 32K and pure-prefill throughput
+within noise (64K cache 0.85, concurrency 4/8/16/32: 523 / 565 / 571 / 578K against 521 / 556 / 570 / 577K input
+tok/s).
 
 All DSv4.1 tuning from the old AITER is carried over, including the DSv4-Pro A16WMIX
 gate that used to be the `aiter-0001` patch. Shapes and call contracts outside the
