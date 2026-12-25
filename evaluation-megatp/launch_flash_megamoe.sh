@@ -18,9 +18,11 @@
 #
 # Usage: [VAR=value ...] bash evaluation-megatp/launch_flash_megamoe.sh [extra sglang args]
 #   ROLE (prefill) | decode    DEVS (0,1,2,3)   NUMA (0)   PORT (30001)   HOST (127.0.0.1)   MEMFRAC (per ROLE)
-#   MODEL (/models/DeepSeek-V4.1-Flash)   MAXRUN (136)   CHUNKED_PREFILL_SIZE (16384)   MAX_PREFILL_TOKENS (16384)
+#   MODEL (/models/DeepSeek-V4.1-Flash)   MAXRUN (136)
+#   CHUNKED_PREFILL_SIZE (49152 for ROLE=prefill with --disaggregation-mode prefill, else 16384)
+#   MAX_PREFILL_TOKENS (= CHUNKED_PREFILL_SIZE)   MEGA_LOCAL_TOKENS (16384 with the 49152 chunk, else 8192)
 #   AITER_MEGATP_ROOT (/opt/aiter-megatp)   PYTHON_BIN (/opt/venv-megatp/bin/python)   SGLANG_ROOT (this checkout)
-#   MEGA_LOCAL_TOKENS (8192)   GRAPH (decode_only) | off   RADIX (on) | off
+#   GRAPH (decode_only) | off   RADIX (on) | off
 #   SGLANG_LAUNCHER_DRY_RUN=1  print the command and environment, start nothing
 _USER_JIT_DIR="${AITER_JIT_DIR:-}"
 set -euo pipefail
@@ -42,15 +44,30 @@ case "$ROLE" in
   decode) MEMFRAC="${MEMFRAC:-0.80}" ;;
   *) die "ROLE must be prefill or decode (got $ROLE)" ;;
 esac
+# Chunk size. A PD prefill server (ROLE=prefill with --disaggregation-mode prefill) takes 48K-token chunks: 12K rows per
+# GPU under CP4, so MegaMoE needs 16384 local tokens. Against 16K on pure prefill: 32K-prompt prefill +18%, Scenario 2
+# (64K, cache 0.85) +17% at concurrency 16, which then meets the TTFT SLO (P50 1.39 s vs 1.75 s); KV -3%.
+# Everything else keeps 16K: a ROLE=prefill server without PD also decodes, and each prefill step stalls the running
+# decodes for its whole duration (~3x longer with 48K; mixed load not measured); ROLE=decode has no CP, so every GPU
+# runs attention on the whole chunk.
+PD_PREFILL=0
+for ((i = 1; i <= $#; i++)); do
+  a="${!i}"; j=$((i + 1))
+  if [[ "$a" == --disaggregation-mode=prefill ]] || [[ "$a" == --disaggregation-mode && "${!j:-}" == prefill ]]; then
+    PD_PREFILL=1
+  fi
+done
+if [[ "$ROLE" == prefill && "$PD_PREFILL" == 1 ]]; then CHUNK_DEFAULT=49152 MEGA_LOCAL_DEFAULT=16384
+else CHUNK_DEFAULT=16384 MEGA_LOCAL_DEFAULT=8192; fi
 DEVS="${DEVS:-0,1,2,3}"
 NUMA="${NUMA:-0}"
 PORT="${PORT:-30001}"
 HOST="${HOST:-127.0.0.1}"
 MODEL="${MODEL:-/models/DeepSeek-V4.1-Flash}"
 MAXRUN="${MAXRUN:-136}"
-CHUNKED_PREFILL_SIZE="${CHUNKED_PREFILL_SIZE:-16384}"
-MAX_PREFILL_TOKENS="${MAX_PREFILL_TOKENS:-16384}"
-MEGA_LOCAL_TOKENS="${MEGA_LOCAL_TOKENS:-8192}"
+CHUNKED_PREFILL_SIZE="${CHUNKED_PREFILL_SIZE:-$CHUNK_DEFAULT}"
+MAX_PREFILL_TOKENS="${MAX_PREFILL_TOKENS:-$CHUNKED_PREFILL_SIZE}"
+MEGA_LOCAL_TOKENS="${MEGA_LOCAL_TOKENS:-$MEGA_LOCAL_DEFAULT}"
 GRAPH="${GRAPH:-decode_only}"
 RADIX="${RADIX:-on}"
 AITER_MEGATP_ROOT="${AITER_MEGATP_ROOT:-/opt/aiter-megatp}"
