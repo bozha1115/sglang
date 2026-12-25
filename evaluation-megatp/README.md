@@ -110,6 +110,79 @@ SGLANG_LAUNCHER_DRY_RUN=1 ROLE=decode bash evaluation-megatp/launch_flash_megamo
 Extra arguments go to `sglang.launch_server`. Results, including what is not validated yet (PD disaggregation
 between the two roles, DSpark, Pro), are in [megamoe-flash-1221.md](megamoe-flash-1221.md).
 
+## GSM8K accuracy (Flash full validation)
+
+Full validation includes the guide's decode-vs-prefill correctness check, needle test, and GSM8K accuracy.
+Run the full **1,319-question** GSM8K test set separately for `ROLE=prefill` (CP4 + head-split decode) and
+`ROLE=decode` (plain TP4). Both roles serve generation. Use a normal serving instance, not a fake-prefill benchmark
+server, and finish accuracy checks before starting the performance matrix.
+
+### Evaluator setup
+
+Use `sgl-eval` from a separate client virtualenv, not `/opt/venv-megatp` or the server's Python environment.
+This checkout's [`python/pyproject.toml`](../python/pyproject.toml) test extra pins version `0.1.2`:
+
+```bash
+python3 -m venv /opt/venv-sgl-eval
+/opt/venv-sgl-eval/bin/python -m pip install 'sgl-eval==0.1.2'
+```
+
+### Run independently of VS Code
+
+Run the commands below from the repository root, in the same shell. Check that GPUs 4–7, HTTP port 30011 and
+distributed-init port 33234 are free first. The example uses the launcher's defaults for `ROLE=decode`; repeat
+with `ROLE=prefill` in a new run directory for CP4. `setsid nohup`, redirected stdin and file-backed logs keep
+both processes running across terminal disconnects and VS Code restarts.
+
+```bash
+RUN="$PWD/results/gsm8k_$(date +%Y%m%d_%H%M%S)"
+mkdir -p "$RUN"
+# Change ROLE to prefill for the CP4 deployment; keep the other launch defaults.
+setsid nohup env ROLE=decode DEVS=4,5,6,7 NUMA=1 PORT=30011 \
+  bash evaluation-megatp/launch_flash_megamoe.sh \
+  --dist-init-addr 127.0.0.1:33234 \
+  > "$RUN/server.log" 2>&1 < /dev/null &
+echo $! > "$RUN/server.pid"
+printf 'Run directory: %s\n' "$RUN"
+```
+
+Wait until `curl --fail http://127.0.0.1:30011/health` succeeds and check `server.log` for startup errors. Then run:
+
+```bash
+setsid nohup /opt/venv-sgl-eval/bin/sgl-eval run gsm8k \
+  --base-url http://127.0.0.1:30011/v1 \
+  --num-examples 1319 --temperature 0 --top-p 1 --max-tokens 8192 --no-thinking \
+  --out-dir "$RUN/eval" \
+  > "$RUN/gsm8k.log" 2>&1 < /dev/null &
+echo $! > "$RUN/eval.pid"
+```
+
+This fixes a **non-thinking, greedy regression configuration**, not the model's best-accuracy settings.
+`sgl-eval` uses chat requests and its own GSM8K prompt and scorer; no legacy five-shot completion prompt is added.
+If the model's chat template uses a thinking key other than `thinking`, set that key explicitly with
+`--chat-template-kwarg`. For model-quality evaluation, use the model's recommended generation settings (or a
+supported `--load-preset-from-model-id` preset) and establish a separate reference.
+
+### Results and comparison
+
+After reconnecting, restore `RUN` to the absolute directory printed above. Inspect `$RUN/gsm8k.log` and the
+artifacts under `$RUN/eval/sgl_eval_*`; a finished background PID alone does not establish success.
+
+For each baseline and candidate, record:
+
+- accuracy, evaluated question count, request failures and truncation/finish statistics;
+- evaluator version and effective generation settings;
+- deployment role, SGLang/AITER commits and any local changes.
+
+Compare only runs with the same harness, settings and deployment role. Investigate failures or truncation before
+accepting an accuracy result. Stop the server when no longer needed; these commands do not stop it automatically.
+
+**Reference status:** no MegaMoE TP GSM8K reference has been measured with this `sgl-eval` configuration yet.
+The historical **90.45%** result (2026-12-24, 1,319 questions) used a custom five-shot `/generate` evaluator,
+temperature 0, max 512 tokens and concurrency 64, on **old AITER, TP4 + attention-DP4** (SGLang `3a2925feeb`,
+AITER `2f8175a13`, both with local changes). It is not a MegaMoE TP result and is not a comparable reference for
+the chat evaluation above.
+
 ## MegaMoE TP for DeepSeek-V4-Pro
 
 `launch_pro_megamoe.sh` serves DeepSeek-V4-Pro-0813 on all 8 GPUs (TP8 / EP1) with the MoE on MegaMoE TP: every GPU
